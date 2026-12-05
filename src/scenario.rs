@@ -116,6 +116,28 @@ pub enum InputKind {
 }
 
 impl InputKind {
+    pub(crate) fn validate_timeline(&self, what: &str, name: &str) -> Result<(), EvalError> {
+        if let InputKind::Series(points) = self {
+            if points.is_empty() {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!("{what} {name:?} has an empty series"),
+                    at: 0,
+                });
+            }
+            if points.iter().any(|(time, _)| !time.is_finite())
+                || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
+            {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!(
+                        "{what} {name:?} series times must be finite and strictly increasing"
+                    ),
+                    at: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Sample this source at tick time `t` (seconds). A constant returns its
     /// value at every `t`; a series returns the most recent keyframe value at or
     /// before `t` (zero-order hold), or the first keyframe before the series
@@ -1048,28 +1070,14 @@ fn raw_kind(
     match (constant, series) {
         (Some(c), None) => Ok(InputKind::Const(c.into_value()?)),
         (None, Some(points)) => {
-            if points.is_empty() {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!("{what} {name:?} has an empty series"),
-                    at: 0,
-                });
-            }
-            if points.iter().any(|(time, _)| !time.is_finite())
-                || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
-            {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!(
-                        "{what} {name:?} series times must be finite and strictly increasing"
-                    ),
-                    at: 0,
-                });
-            }
-            Ok(InputKind::Series(
+            let kind = InputKind::Series(
                 points
                     .into_iter()
                     .map(|(t, v)| v.into_value().map(|value| (t, value)))
                     .collect::<Result<Vec<_>, _>>()?,
-            ))
+            );
+            kind.validate_timeline(what, name)?;
+            Ok(kind)
         }
         (Some(_), Some(_)) => Err(EvalError::UnsupportedConstruct {
             kind: format!("{what} {name:?} sets both `const` and `series` (choose one)"),

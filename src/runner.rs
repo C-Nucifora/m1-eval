@@ -109,6 +109,12 @@ fn run_inner(
             at: 0,
         });
     }
+    for entry in scenario.inputs.iter().chain(&scenario.overrides) {
+        entry.kind.validate_timeline("input", &entry.channel)?;
+    }
+    for entry in &scenario.io {
+        entry.kind.validate_timeline("io", &entry.call)?;
+    }
     match &scenario.mode {
         RunMode::Function(name) => {
             // A single function has no schedule rate of its own; it runs every
@@ -1332,6 +1338,11 @@ fn run_counterfactual_inner(
     budget: &mut crate::budget::ExpansionBudget,
 ) -> Result<Trace, EvalError> {
     crate::syntax::validate_scripts(&loaded.scripts)?;
+    for entry in &log.channels {
+        entry
+            .kind
+            .validate_timeline("log channel", &entry.channel)?;
+    }
     if !cfg.base_rate_hz.is_finite() || cfg.base_rate_hz <= 0.0 {
         return Err(EvalError::UnsupportedConstruct {
             kind: format!(
