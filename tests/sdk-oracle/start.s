@@ -2,6 +2,8 @@
 .text
 .globl _start
 _start:
+    /* Supply the caller linkage area, including the LR save slot at SP+4. */
+    stwu 1,-16(1)
     bl collect
     li 0,1
     li 3,0

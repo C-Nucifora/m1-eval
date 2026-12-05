@@ -67,6 +67,10 @@ void collect(void) {
     number("MPSE.PressureRatioFactor 0.25", mpse_prf(0.25f));
     number("MPSE.PressureRatioFactor 0.5", mpse_prf(0.5f));
     number("MPSE.PressureRatioFactor 0.528", mpse_prf(0.528f));
+    /* Adjacent binary32 inputs around the observed branch boundary. */
+    number("MPSE.PressureRatioFactor 0x3f073d79", mpse_prf(0x1.0e7af2p-1f));
+    number("MPSE.PressureRatioFactor 0x3f073d7a", mpse_prf(0x1.0e7af4p-1f));
+    number("MPSE.PressureRatioFactor 0x3f073d7b", mpse_prf(0x1.0e7af6p-1f));
     number("MPSE.PressureRatioFactor 0.529", mpse_prf(0.529f));
     number("MPSE.PressureRatioFactor 0.75", mpse_prf(0.75f));
     number("MPSE.PressureRatioFactor 0.9", mpse_prf(0.9f));

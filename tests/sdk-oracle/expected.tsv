@@ -2,6 +2,9 @@ MPSE.PressureRatioFactor 0	3f800000
 MPSE.PressureRatioFactor 0.25	3f800000
 MPSE.PressureRatioFactor 0.5	3f800000
 MPSE.PressureRatioFactor 0.528	3f800000
+MPSE.PressureRatioFactor 0x3f073d79	3f800000
+MPSE.PressureRatioFactor 0x3f073d7a	3f806175
+MPSE.PressureRatioFactor 0x3f073d7b	3f806174
 MPSE.PressureRatioFactor 0.529	3f8056c1
 MPSE.PressureRatioFactor 0.75	3f52eab4
 MPSE.PressureRatioFactor 0.9	3f0eebf2

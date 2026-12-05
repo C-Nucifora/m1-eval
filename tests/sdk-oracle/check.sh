@@ -19,3 +19,8 @@ powerpc-linux-gnu-ld -m elf32ppc -static -e _start -o "$build/cases" \
     "$sdk_root/vendor-runtime/libgcc.a" "$sdk/lib/libc.a" --end-group
 qemu-ppc -cpu e500v2 "$build/cases" > "$build/actual.tsv"
 diff -u "$cases_dir/expected.tsv" "$build/actual.tsv"
+
+cc -std=c11 -O2 -Wall -Werror -idirafter "$sdk/include" \
+    "$cases_dir/debounce.c" -o "$build/debounce"
+"$build/debounce" > "$build/debounce.csv"
+diff -u "$cases_dir/debounce.csv" "$build/debounce.csv"

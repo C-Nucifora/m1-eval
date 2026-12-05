@@ -53,7 +53,7 @@ provenance in the trace and mark the source-spelled call externally driven.
 
 ## SDK reference vectors
 
-The [29 reference values](../tests/sdk-oracle/expected.tsv) come from executing
+The [32 reference values](../tests/sdk-oracle/expected.tsv) come from executing
 SDK 01.04.00.0108 code under QEMU's e500v2 PowerPC SPE CPU. The harness calls
 the original MPSE and TC objects from `libecu.a` and compiles the original
 Switch inline accessors against the archive's shared 64-entry switch bank.
@@ -61,7 +61,8 @@ Each output is one hexadecimal 32-bit word. MPSE and TC words are binary32
 values. Switch words preserve signed integer bits. The [case definitions](../tests/sdk-oracle/cases.c)
 give the inputs and ordering.
 
-- MPSE covers the pressure-ratio boundary, forward and reverse throttle flow,
+- MPSE covers three adjacent binary32 inputs at the pressure-ratio boundary
+  (hexadecimal input bits 3f073d79 through 3f073d7b), forward and reverse throttle flow,
   negative area, a single solve step, four substeps and a subsequent step
   seeded with the first result. At a pressure ratio of exactly one the SDK
   returned a NaN on this target.
@@ -83,8 +84,12 @@ qemu-ppc 10.2.1 on Linux.
 tests/sdk-oracle/check.sh /path/to/toolchain-target-inputs
 ```
 
-The check verifies all four pinned inputs and compares every output word.
-These vectors establish SDK behavior for the supplied inputs. M1 Sim capture
+The check verifies the archived libraries and all SDK headers included by
+both compiler invocations against the pinned hashes. It compares every output
+word with the recorded result. A separate host-clock test in the same script
+checks [debounce transitions](discrete-stateful.md#sdk-debounce-reference).
+The QEMU probe calls the vendor SDK directly. It measures SDK outputs for
+the supplied inputs, independently of m1-eval. M1 Sim capture
 and physical ECU validation remain open. The evaluator still needs a direct
 MPSE model, package-state bindings for TC and an explicit lifecycle for
 Switch before it can run these cases without an adapter.
