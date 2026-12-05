@@ -2,13 +2,13 @@
 //! Project + calibration loader.
 //!
 //! Mirrors the discovery/loading pattern in `m1-doc/src/loader.rs`: recursively
-//! collect every `*.m1scr` under the project directory as `(basename, source)`
-//! pairs, build the `m1-typecheck` [`Project`], infer user-function return types
+//! discover `*.m1scr` under the project directory and select the project's
+//! declared filenames, build the `m1-typecheck` [`Project`](m1_typecheck::Project), infer return types
 //! from the script bodies, then read the calibration *values* from the optional
 //! `.m1cfg`.
 //!
 //! The discovered scripts are parsed once via `m1_typecheck::parsed::parse_all`
-//! into [`ParsedScript`]s (each owns its `Cst`); the evaluator walks these CSTs
+//! into [`ParsedScript`](m1_typecheck::parsed::ParsedScript)s (each owns its `Cst`); the evaluator walks these CSTs
 //! every tick without reparsing. The loader is an internal seam, so it does
 //! surface `Project` and the parsed CSTs to the rest of the crate — the public
 //! `Engine` facade (a later task) re-wraps it so no toolchain types leak past the
@@ -22,7 +22,8 @@ use crate::value::M1ScalarKind;
 use m1_can::{CanDbcSource, CanRuntimeModel, runtime_model_loaded};
 use m1_typecheck::Project;
 use m1_typecheck::parsed::{ParsedScript, parse_all};
-use std::collections::{HashMap, HashSet};
+use m1_typecheck::symbols::SymbolKind;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Exact numeric storage families declared by project function signatures.
@@ -66,7 +67,7 @@ impl SignatureM1Types {
 pub struct Loaded {
     /// The `m1-typecheck` project (symbols + resolution model).
     pub project: Project,
-    /// Every discovered `*.m1scr`, parsed once (name + owned CST).
+    /// Project-selected scripts, parsed once (project filename + owned CST).
     pub scripts: Vec<ParsedScript>,
     /// Exact DBC layout and bus bindings built from the same project, parsed
     /// scripts, and caller-owned `.m1dbc` byte snapshot as this load.
@@ -97,8 +98,8 @@ pub struct Loaded {
 /// types) and once into our [`Calibration`] value reader (for the actual
 /// numbers).
 ///
-/// Fails loud: any `m1-typecheck` `LoadError` or `.m1cfg` read/parse error is
-/// mapped onto an [`EvalError`] rather than swallowed.
+/// Fails loud: project, script discovery/read, and `.m1cfg` read/parse errors
+/// are mapped onto an [`EvalError`] rather than swallowed.
 pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, EvalError> {
     let mut project = Project::load(project_path).map_err(load_err)?;
 
@@ -111,22 +112,13 @@ pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, Eval
 
     // Discover scripts relative to the project file's directory (mirrors m1-doc).
     let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
-    let pairs = collect_scripts(project_dir)?;
+    let sources = collect_scripts(project_dir)?;
+    let pairs = select_scripts(&project, project_dir, &sources)?;
 
     // Parse each discovered script exactly once; the CSTs are shared with the
     // return-type inference pass and reused by the evaluator each tick.
     let scripts = parse_all(&pairs);
-    for script in &scripts {
-        if let Some(diagnostic) = script.cst.syntax_diagnostics().first() {
-            return Err(EvalError::UnsupportedConstruct {
-                kind: format!(
-                    "script {:?} has invalid syntax: {}",
-                    script.name, diagnostic.message
-                ),
-                at: diagnostic.byte_range.start,
-            });
-        }
-    }
+    crate::syntax::validate_scripts(&scripts)?;
 
     // Infer user-function return types from the script bodies before the
     // evaluator runs, so call sites and `Out =` reads see concrete types.
@@ -244,10 +236,7 @@ fn collect_extension_paths_rec(
 ) -> Result<(), EvalError> {
     let canonical =
         std::fs::canonicalize(dir).map_err(|error| EvalError::UnsupportedConstruct {
-            kind: format!(
-                "cannot resolve project directory {}: {error}",
-                dir.display()
-            ),
+            kind: format!("cannot read project directory {}: {error}", dir.display()),
             at: 0,
         })?;
     if !ancestors.insert(canonical.clone()) {
@@ -275,20 +264,41 @@ fn collect_extension_paths_rec(
         // Follow linked scripts and source directories just like ordinary files.
         // Canonical ancestor paths above reject directory cycles without
         // discarding distinct project-relative names for the same directory.
-        let metadata =
-            std::fs::metadata(&path).map_err(|error| EvalError::UnsupportedConstruct {
-                kind: format!("cannot inspect project path {}: {error}", path.display()),
-                at: 0,
-            })?;
+        // Match script extensions exactly, as in conformance bundle hashing.
+        // CAN databases accept mixed-case extensions.
+        let matches_extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                if extension == "m1scr" {
+                    ext == extension
+                } else {
+                    ext.eq_ignore_ascii_case(extension)
+                }
+            });
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !matches_extension => {
+                continue;
+            }
+            Err(error) => {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!("cannot inspect project path {}: {error}", path.display()),
+                    at: 0,
+                });
+            }
+        };
         if metadata.is_dir() {
             collect_extension_paths_rec(&path, extension, out, ancestors)?;
-        } else if metadata.is_file()
-            && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
-        {
-            out.push(path);
+        } else if matches_extension {
+            if metadata.is_file() {
+                out.push(path);
+            } else if extension == "m1scr" {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!("cannot read script {}: not a regular file", path.display()),
+                    at: 0,
+                });
+            }
         }
     }
     ancestors.remove(&canonical);
@@ -367,34 +377,16 @@ fn load_err(e: m1_typecheck::project::LoadError) -> EvalError {
     }
 }
 
-/// Collect every `.m1scr` under `dir` (recursively) as `(basename, source)`
-/// pairs. Sources are lossy-UTF-8 decoded. Mirrors `m1-doc/src/loader.rs`.
-fn collect_scripts(dir: &Path) -> Result<Vec<(String, String)>, EvalError> {
+/// Collect physical script paths and decoded source without losing identity.
+fn collect_scripts(dir: &Path) -> Result<Vec<(PathBuf, String)>, EvalError> {
     let mut paths = Vec::new();
     collect_extension_paths(dir, "m1scr", &mut paths)?;
     paths.sort();
-    let mut names = HashMap::new();
-    let mut out = Vec::new();
+    let mut sources = Vec::new();
     for path in paths {
-        // Preserve the script extension rule used by conformance manifests.
-        if path.extension().and_then(|extension| extension.to_str()) != Some("m1scr") {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| EvalError::UnsupportedConstruct {
-                kind: format!("script path {} is not valid UTF-8", path.display()),
-                at: 0,
-            })?
-            .to_string();
-        if let Some(first) = names.insert(name.clone(), path.clone()) {
+        if path.file_name().and_then(|s| s.to_str()).is_none() {
             return Err(EvalError::UnsupportedConstruct {
-                kind: format!(
-                    "duplicate script basename {name:?}: {} and {}",
-                    first.display(),
-                    path.display()
-                ),
+                kind: format!("script path {} is not valid UTF-8", path.display()),
                 at: 0,
             });
         }
@@ -402,10 +394,73 @@ fn collect_scripts(dir: &Path) -> Result<Vec<(String, String)>, EvalError> {
             kind: format!("cannot read script {}: {error}", path.display()),
             at: 0,
         })?;
-        out.push((name, String::from_utf8_lossy(&bytes).into_owned()));
+        sources.push((path, String::from_utf8_lossy(&bytes).into_owned()));
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok(sources)
+}
+
+/// Preserve the project's key for function lookup, inference and CAN bindings.
+fn select_scripts(
+    project: &Project,
+    dir: &Path,
+    sources: &[(PathBuf, String)],
+) -> Result<Vec<(String, String)>, EvalError> {
+    let names: BTreeSet<String> = project
+        .symbols()
+        .iter()
+        .filter(|symbol| matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method))
+        .filter_map(|symbol| {
+            symbol.filename.clone().or_else(|| {
+                symbol
+                    .path
+                    .strip_prefix("Root.")
+                    .map(|stem| format!("{stem}.m1scr"))
+            })
+        })
+        .collect();
+    let mut pairs = Vec::new();
+    let mut selected_paths = BTreeSet::new();
+    for name in names {
+        if project.function_symbol_for_script(&name).is_none() {
+            continue;
+        }
+        let relative = dir.join(name.replace('\\', "/"));
+        let matches: Vec<_> = sources
+            .iter()
+            .filter(|(path, _)| {
+                if name.contains(['/', '\\']) {
+                    *path == relative
+                } else {
+                    path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
+                }
+            })
+            .collect();
+        if matches.len() > 1 {
+            return Err(EvalError::UnsupportedConstruct {
+                kind: format!(
+                    "ambiguous script {name}: {}",
+                    matches
+                        .iter()
+                        .map(|(path, _)| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                at: 0,
+            });
+        }
+        if let Some((path, source)) = matches.first() {
+            selected_paths.insert(path.clone());
+            pairs.push((name, source.clone()));
+        }
+    }
+    // Unselected files still participate in the existing syntax preflight.
+    let unused: Vec<_> = sources
+        .iter()
+        .filter(|(path, _)| !selected_paths.contains(path))
+        .map(|(path, source)| (path.display().to_string(), source.clone()))
+        .collect();
+    crate::syntax::validate_scripts(&parse_all(&unused))?;
+    Ok(pairs)
 }
 
 #[cfg(test)]
@@ -479,6 +534,112 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("cannot inspect project path"), "{message}");
         assert!(message.contains(link.to_str().unwrap()), "{message}");
+    }
+
+    #[test]
+    fn script_discovery_reports_missing_and_non_directory_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("not-a-directory");
+        std::fs::write(&file, "").unwrap();
+        for path in [temp.path().join("missing"), file] {
+            let error = collect_scripts(&path).expect_err("discovery must fail");
+            let message = error.to_string();
+            assert!(
+                message.contains("cannot read project directory"),
+                "{message}"
+            );
+            assert!(message.contains(path.to_str().unwrap()), "{message}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_script_read_rejects_loading_with_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project.m1prj");
+        std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+        let script = temp.path().join("Demo.Update.m1scr");
+        // A socket has metadata but cannot be read as source, even as root.
+        let _socket = std::os::unix::net::UnixListener::bind(&script).unwrap();
+        let error = match load(&project, None) {
+            Ok(_) => panic!("failed script reads must reject loading"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("cannot read script"), "{error}");
+        assert!(error.contains(script.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn readable_empty_script_loads_as_empty_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project.m1prj");
+        std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+        std::fs::write(temp.path().join("Demo.Update.m1scr"), "").unwrap();
+        let loaded = load(&project, None).expect("readable empty scripts are valid");
+        assert_eq!(loaded.scripts.len(), 1);
+        assert_eq!(loaded.scripts[0].name, "Demo.Update.m1scr");
+        assert_eq!(loaded.scripts[0].cst.source(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loads_scripts_through_readable_file_and_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        for link_directory in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let project_dir = temp.path().join("project");
+            let external = temp.path().join("external");
+            std::fs::create_dir(&project_dir).unwrap();
+            std::fs::create_dir(&external).unwrap();
+            let project = project_dir.join("Project.m1prj");
+            std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+            let script = external.join("Demo.Update.m1scr");
+            let source = "Output = 1.0;";
+            std::fs::write(&script, source).unwrap();
+            if link_directory {
+                symlink(&external, project_dir.join("Scripts")).unwrap();
+            } else {
+                symlink(&script, project_dir.join("Demo.Update.m1scr")).unwrap();
+            }
+            let loaded = load(&project, None).expect("readable source links load");
+            assert_eq!(loaded.scripts.len(), 1);
+            assert_eq!(loaded.scripts[0].name, "Demo.Update.m1scr");
+            assert_eq!(loaded.scripts[0].cst.source(), source);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_script_link_rejects_loading_with_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project.m1prj");
+        std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+        let script = temp.path().join("Demo.Update.m1scr");
+        std::os::unix::fs::symlink(temp.path().join("missing"), &script).unwrap();
+        let error = match load(&project, None) {
+            Ok(_) => panic!("unreadable script links must reject loading"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("cannot inspect project path"), "{error}");
+        assert!(error.contains(script.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn recovered_syntax_in_unused_script_rejects_loading() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project.m1prj");
+        std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+        std::fs::write(temp.path().join("Unused.Broken.m1scr"), "Output = 1.0; @@@").unwrap();
+        let error = match load(&project, None) {
+            Ok(_) => panic!("a malformed script must fail loading even if unused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("Unused.Broken.m1scr") && error.contains("syntax error"),
+            "{error}"
+        );
+        assert!(!error.contains("at startup"), "{error}");
     }
 
     #[test]

@@ -2,8 +2,8 @@
 # Discrete stateful evidence boundary
 
 Issue #45 asks for captured M1 behavior for debounce modes, change predicates,
-calculation-state predicates, and buffered signal delays. The repository does
-not contain those transition captures. The pinned intrinsic catalogue records
+calculation-state predicates, and buffered signal delays. The [SDK probe](#sdk-debounce-reference) records three debounce methods.
+The corresponding M1 Sim tick traces are still missing. The pinned intrinsic catalogue records
 method names, parameter families, and short descriptions, but it is not a
 tick-by-tick execution contract.
 
@@ -65,3 +65,19 @@ Commit the traces as conformance fixtures with their project hashes,
 calculation rate, initial state, and source provenance. Once those fixtures
 exist, the implementation can use one state slot per resolved call site and can
 move only the methods proven by the captures out of Unsupported or Assumed.
+
+
+## SDK debounce reference
+
+The [probe](../tests/sdk-oracle/debounce.c) compiles the original SDK
+01.04.00.0108 inline Stable, Fast and Verify functions on the host. It supplies
+a clock with 1/1024 second per tick, initializes all three states with a false
+input, and sets the debounce interval to three ticks. The input bounces on the
+rising and falling edges. Each [CSV row](../tests/sdk-oracle/debounce.csv)
+records one input and the three outputs after calling the SDK. Fast first
+returns true at tick 3, Verify at tick 4 and Stable at tick 6.
+
+Run `tests/sdk-oracle/check.sh /path/to/toolchain-target-inputs` with the tools
+listed in the [SDK reference instructions](mpse-tc-switch.md#sdk-reference-vectors).
+The clock is an explicit test input. Firmware startup, scheduler timing,
+the filter method, and M1 Sim replay require separate evidence.

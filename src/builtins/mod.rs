@@ -2,10 +2,10 @@
 //! Builtin call dispatch.
 //!
 //! Every `Object.Method(...)` builtin call in an M1 script routes through
-//! [`dispatch`]. M5 wires the *pure* builtins:
+//! [`dispatch`](crate::builtins::dispatch). M5 wires the *pure* builtins:
 //!
 //! - the math/clamp/convert library objects `Calculate.*`, `Limit.*`,
-//!   `Convert.*` (see the [`calculate`], [`limit`], [`convert`] submodules), and
+//!   `Convert.*` (see the [`calculate`](crate::builtins::calculate), [`limit`](crate::builtins::limit), [`convert`](crate::builtins::convert) submodules), and
 //! - table `.Lookup()` interpolation over the loaded calibration.
 //!
 //! Arity is validated up front against `m1_typecheck::intrinsics` (the builtin
@@ -141,6 +141,11 @@ pub(crate) fn dispatch_with_runtime(
                 .is_empty()
             {
                 validate_arity(&library_object, object, method, args.len())?;
+            }
+            if library_object == "CanComms"
+                && matches!(method, "RxOpenStandardBuffered" | "RxOpenExtendedBuffered")
+            {
+                validate_catalogued_argument_families(&library_object, method, object, args)?;
             }
             io_stub::call_with_runtime(&library_object, object, method, args, site, ctx, runtime)
         }
@@ -458,6 +463,24 @@ fn table_site_index(value: &Value) -> Option<usize> {
     }
 }
 
+fn call_overloads(object: &str, method: &str) -> Vec<&'static intrinsics::Overload> {
+    let mut overloads = intrinsics::get().library_overloads(object, method);
+    // M1 System 1.4.0.0108 can_rx.h declares the same (bus, bigendian)
+    // overload for both buffered opens. Typecheck 0.52 only records Standard's.
+    if object == "CanComms"
+        && method == "RxOpenExtendedBuffered"
+        && !overloads.iter().any(|sig| sig.params.len() == 2)
+    {
+        overloads.extend(
+            intrinsics::get()
+                .library_overloads(object, "RxOpenStandardBuffered")
+                .into_iter()
+                .filter(|sig| sig.params.len() == 2),
+        );
+    }
+    overloads
+}
+
 /// Validate the argument count of a library-object call against the intrinsic
 /// signature registry. The method must exist on the object (else
 /// [`EvalError::UnsupportedBuiltin`]) and `argc` must match some overload's
@@ -468,7 +491,7 @@ fn validate_arity(
     method: &str,
     argc: usize,
 ) -> Result<(), EvalError> {
-    let overloads = intrinsics::get().library_overloads(library_object, method);
+    let overloads = call_overloads(library_object, method);
     if overloads.is_empty() {
         // The registry lists no such method on this object.
         return Err(unsupported(source_object, method));
@@ -536,8 +559,7 @@ fn validate_catalogued_argument_families(
     source_object: &str,
     args: &[Value],
 ) -> Result<(), EvalError> {
-    let overload = intrinsics::get()
-        .library_overloads(library_object, method)
+    let overload = call_overloads(library_object, method)
         .into_iter()
         .find(|overload| overload.params.len() == args.len())
         .expect("arity was validated against the same intrinsic catalogue");
@@ -847,8 +869,7 @@ fn unsupported_capability() -> CallCapability {
     capability(BuiltinSupport::Unsupported, CallRoute::Unsupported)
 }
 
-/// One signature captured from the M1 Build help pane whose execution contract
-/// is not captured. An external adapter may supply the missing behavior. With
+/// One method with a captured M1 Build signature and no direct evaluator model. An external adapter may supply the missing behavior. With
 /// no handling adapter, runtime fails instead of returning a generic zero,
 /// performing a no-op, or using a guessed formula.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,37 +886,37 @@ const CATALOGUED_ADAPTER_METHODS: &[CataloguedAdapterMethod] = &[
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "PressureRatioFactor",
-        reason: "the pinned help defines the signature and input range but not the pressure-ratio equation, constants, choked-flow boundary, or M1 rounding; no conformance vector is committed",
+        reason: "the evaluator needs a pressure-ratio equation checked against the recorded SDK outputs",
     },
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "Solve",
-        reason: "the pinned help omits the integration equation, step ordering, unit convention, and Kalman update; no conformance vector is committed",
+        reason: "the evaluator needs a pressure integration model checked against the recorded SDK steps",
     },
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "ThrottleMassFlow",
-        reason: "the pinned help omits units, gas constants, the throttle-area-factor definition, reverse-flow behavior, and the choked-flow boundary; no conformance vector is committed",
+        reason: "the evaluator needs a throttle-flow model checked against the recorded SDK outputs",
     },
     CataloguedAdapterMethod {
         object: "TC",
         method: "CO",
-        reason: "the zero-argument help signature does not identify the package state, calibration, or physical inputs used for crossover mass flow",
+        reason: "the crossover-flow model needs the package pressure and calibration inputs used by the SDK",
     },
     CataloguedAdapterMethod {
         object: "TC",
         method: "TP",
-        reason: "the pinned help does not define the inverse throttle model, calibration inputs, valid domain, or M1 rounding",
+        reason: "the throttle-position model needs the package state and calibration inputs used by the SDK",
     },
     CataloguedAdapterMethod {
         object: "Switch",
         method: "Get",
-        reason: "the pinned help does not define switch-bank initial values, scope, lifetime, ordering, or external side effects",
+        reason: "reading the shared switch bank needs a runtime owner for ECU initialization and external updates",
     },
     CataloguedAdapterMethod {
         object: "Switch",
         method: "Set",
-        reason: "the pinned help does not define switch-bank initial values, scope, lifetime, ordering, or external side effects",
+        reason: "writing the shared switch bank needs a runtime owner for ECU initialization and external updates",
     },
 ];
 
@@ -1552,6 +1573,9 @@ mod tests {
                 hardware: Some(adapter),
                 serial: crate::expr::SerialRuntime::fresh(),
                 can: crate::expr::CanRuntime::fresh(),
+                budget: crate::budget::Budget::default(),
+                source_origin: None,
+                evaluation_depth: 0,
             };
             dispatch_with_runtime(object, method, args, site, &mut ctx, &mut runtime)
         }
@@ -1575,6 +1599,40 @@ mod tests {
         fn call(&mut self, call: &HardwareCall) -> Result<AdapterReply, EvalError> {
             self.calls.push(call.clone());
             Ok(self.reply.clone())
+        }
+    }
+
+    #[test]
+    fn buffered_can_open_validates_both_overloads_before_serving_io_override() {
+        for method in ["RxOpenStandardBuffered", "RxOpenExtendedBuffered"] {
+            let mut h = Harness::new();
+            h.env
+                .set_io_override(format!("CanComms.{method}"), Value::m1_unsigned(1));
+            let bus = Value::m1_integer(2);
+            let mask = Value::m1_unsigned(0);
+            let endian = Value::Bool(true);
+            for args in [
+                vec![bus.clone(), endian.clone()],
+                vec![bus.clone(), mask.clone(), mask.clone(), endian.clone()],
+            ] {
+                assert_eq!(
+                    h.call("CanComms", method, &args).unwrap(),
+                    Value::m1_unsigned(1)
+                );
+            }
+            for args in [
+                vec![bus.clone(), mask.clone()],
+                vec![bus.clone(), endian.clone(), mask.clone(), endian.clone()],
+            ] {
+                assert!(matches!(
+                    h.call("CanComms", method, &args),
+                    Err(EvalError::TypeError { .. })
+                ));
+            }
+            assert!(matches!(
+                h.call("CanComms", method, &[bus, mask, endian]),
+                Err(EvalError::BadCall { .. })
+            ));
         }
     }
 
@@ -2522,6 +2580,9 @@ mod tests {
                 hardware,
                 serial: crate::expr::SerialRuntime::fresh(),
                 can: crate::expr::CanRuntime::fresh(),
+                budget: crate::budget::Budget::default(),
+                source_origin: None,
+                evaluation_depth: 0,
             };
             dispatch_with_runtime(object, method, args, site, &mut ctx, &mut runtime)
         }
