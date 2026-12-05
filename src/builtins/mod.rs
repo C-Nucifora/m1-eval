@@ -142,6 +142,9 @@ pub(crate) fn dispatch_with_runtime(
             {
                 validate_arity(&library_object, object, method, args.len())?;
             }
+            if library_object == "CanComms" && method == "RxOpenStandardBuffered" {
+                validate_catalogued_argument_families(&library_object, method, object, args)?;
+            }
             io_stub::call_with_runtime(&library_object, object, method, args, site, ctx, runtime)
         }
         CallRoute::MathAssumption(library_object) => {
@@ -1579,6 +1582,38 @@ mod tests {
             self.calls.push(call.clone());
             Ok(self.reply.clone())
         }
+    }
+
+    #[test]
+    fn buffered_can_open_validates_both_overloads_before_serving_io_override() {
+        let mut h = Harness::new();
+        h.env
+            .set_io_override("CanComms.RxOpenStandardBuffered", Value::m1_unsigned(1));
+        let bus = Value::m1_integer(2);
+        let mask = Value::m1_unsigned(0);
+        let endian = Value::Bool(true);
+        for args in [
+            vec![bus.clone(), endian.clone()],
+            vec![bus.clone(), mask.clone(), mask.clone(), endian.clone()],
+        ] {
+            assert_eq!(
+                h.call("CanComms", "RxOpenStandardBuffered", &args).unwrap(),
+                Value::m1_unsigned(1)
+            );
+        }
+        for args in [
+            vec![bus.clone(), mask.clone()],
+            vec![bus.clone(), endian.clone(), mask.clone(), endian.clone()],
+        ] {
+            assert!(matches!(
+                h.call("CanComms", "RxOpenStandardBuffered", &args),
+                Err(EvalError::TypeError { .. })
+            ));
+        }
+        assert!(matches!(
+            h.call("CanComms", "RxOpenStandardBuffered", &[bus, mask, endian]),
+            Err(EvalError::BadCall { .. })
+        ));
     }
 
     // ---- pure library dispatch ----
