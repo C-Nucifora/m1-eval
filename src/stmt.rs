@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The statement executor: walks an `m1-core` CST statement [`Node`] and applies
+//! The statement executor: walks an `m1-core` CST statement [`Node`](m1_core::Node) and applies
 //! its effect to the evaluation context.
 //!
 //! Covered here (milestone M7):

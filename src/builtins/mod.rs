@@ -2,10 +2,10 @@
 //! Builtin call dispatch.
 //!
 //! Every `Object.Method(...)` builtin call in an M1 script routes through
-//! [`dispatch`]. M5 wires the *pure* builtins:
+//! [`dispatch`](crate::builtins::dispatch). M5 wires the *pure* builtins:
 //!
 //! - the math/clamp/convert library objects `Calculate.*`, `Limit.*`,
-//!   `Convert.*` (see the [`calculate`], [`limit`], [`convert`] submodules), and
+//!   `Convert.*` (see the [`calculate`](crate::builtins::calculate), [`limit`](crate::builtins::limit), [`convert`](crate::builtins::convert) submodules), and
 //! - table `.Lookup()` interpolation over the loaded calibration.
 //!
 //! Arity is validated up front against `m1_typecheck::intrinsics` (the builtin

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The expression evaluator: walks an `m1-core` CST expression [`Node`] and
+//! The expression evaluator: walks an `m1-core` CST expression [`Node`](m1_core::Node) and
 //! produces a runtime [`Value`].
 //!
 //! Covered here (milestone M4):

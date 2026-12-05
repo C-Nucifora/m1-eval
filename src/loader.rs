@@ -3,12 +3,12 @@
 //!
 //! Mirrors the discovery/loading pattern in `m1-doc/src/loader.rs`: recursively
 //! discover `*.m1scr` under the project directory and select the project's
-//! declared filenames, build the `m1-typecheck` [`Project`], infer return types
+//! declared filenames, build the `m1-typecheck` [`Project`](m1_typecheck::Project), infer return types
 //! from the script bodies, then read the calibration *values* from the optional
 //! `.m1cfg`.
 //!
 //! The discovered scripts are parsed once via `m1_typecheck::parsed::parse_all`
-//! into [`ParsedScript`]s (each owns its `Cst`); the evaluator walks these CSTs
+//! into [`ParsedScript`](m1_typecheck::parsed::ParsedScript)s (each owns its `Cst`); the evaluator walks these CSTs
 //! every tick without reparsing. The loader is an internal seam, so it does
 //! surface `Project` and the parsed CSTs to the rest of the crate — the public
 //! `Engine` facade (a later task) re-wraps it so no toolchain types leak past the
