@@ -564,6 +564,20 @@ fn read_symbol_inner(
                 })
             }
         }
+        // Package references can store their configured scalar in a local
+        // parameter (for example, Sensor.Diagnostic.High.Value).
+        Some(SymbolKind::Reference)
+            if symbol
+                .and_then(|reference| reference.reference_target.as_ref())
+                .is_none()
+                && ctx
+                    .project
+                    .symbols()
+                    .get(&format!("{canon}.Value"))
+                    .is_some_and(|child| child.kind == SymbolKind::Parameter) =>
+        {
+            read_symbol_inner(&format!("{canon}.Value"), ctx, seen)
+        }
         // A package *object* read directly as a value — a hardware IO input device
         // (`_IOMethod.av_switch` switch read `Driver.AUX Switch eq …`) whose value
         // is a documented state enum. The typechecker assigns it that enum type
