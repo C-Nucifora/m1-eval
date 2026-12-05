@@ -869,8 +869,7 @@ fn unsupported_capability() -> CallCapability {
     capability(BuiltinSupport::Unsupported, CallRoute::Unsupported)
 }
 
-/// One signature captured from the M1 Build help pane whose execution contract
-/// is not captured. An external adapter may supply the missing behavior. With
+/// One method with a captured M1 Build signature and no direct evaluator model. An external adapter may supply the missing behavior. With
 /// no handling adapter, runtime fails instead of returning a generic zero,
 /// performing a no-op, or using a guessed formula.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -887,37 +886,37 @@ const CATALOGUED_ADAPTER_METHODS: &[CataloguedAdapterMethod] = &[
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "PressureRatioFactor",
-        reason: "the pinned help defines the signature and input range but not the pressure-ratio equation, constants, choked-flow boundary, or M1 rounding; no conformance vector is committed",
+        reason: "the evaluator needs a pressure-ratio equation checked against the recorded SDK outputs",
     },
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "Solve",
-        reason: "the pinned help omits the integration equation, step ordering, unit convention, and Kalman update; no conformance vector is committed",
+        reason: "the evaluator needs a pressure integration model checked against the recorded SDK steps",
     },
     CataloguedAdapterMethod {
         object: "MPSE",
         method: "ThrottleMassFlow",
-        reason: "the pinned help omits units, gas constants, the throttle-area-factor definition, reverse-flow behavior, and the choked-flow boundary; no conformance vector is committed",
+        reason: "the evaluator needs a throttle-flow model checked against the recorded SDK outputs",
     },
     CataloguedAdapterMethod {
         object: "TC",
         method: "CO",
-        reason: "the zero-argument help signature does not identify the package state, calibration, or physical inputs used for crossover mass flow",
+        reason: "the crossover-flow model needs the package pressure and calibration inputs used by the SDK",
     },
     CataloguedAdapterMethod {
         object: "TC",
         method: "TP",
-        reason: "the pinned help does not define the inverse throttle model, calibration inputs, valid domain, or M1 rounding",
+        reason: "the throttle-position model needs the package state and calibration inputs used by the SDK",
     },
     CataloguedAdapterMethod {
         object: "Switch",
         method: "Get",
-        reason: "the pinned help does not define switch-bank initial values, scope, lifetime, ordering, or external side effects",
+        reason: "reading the shared switch bank needs a runtime owner for ECU initialization and external updates",
     },
     CataloguedAdapterMethod {
         object: "Switch",
         method: "Set",
-        reason: "the pinned help does not define switch-bank initial values, scope, lifetime, ordering, or external side effects",
+        reason: "writing the shared switch bank needs a runtime owner for ECU initialization and external updates",
     },
 ];
 

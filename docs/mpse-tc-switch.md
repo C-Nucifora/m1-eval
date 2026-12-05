@@ -53,7 +53,7 @@ provenance in the trace and mark the source-spelled call externally driven.
 
 ## SDK reference vectors
 
-The [32 reference values](../tests/sdk-oracle/expected.tsv) come from executing
+The [38 reference values](../tests/sdk-oracle/expected.tsv) come from executing
 SDK 01.04.00.0108 code under QEMU's e500v2 PowerPC SPE CPU. The harness calls
 the original MPSE and TC objects from `libecu.a` and compiles the original
 Switch inline accessors against the archive's shared 64-entry switch bank.
@@ -63,9 +63,12 @@ give the inputs and ordering.
 
 - MPSE covers three adjacent binary32 inputs at the pressure-ratio boundary
   (hexadecimal input bits 3f073d79 through 3f073d7b), forward and reverse throttle flow,
-  negative area, a single solve step, four substeps and a subsequent step
+  negative area, a change in upstream temperature, a single solve step, zero
+  elapsed time, zero gain, four substeps and a subsequent step
   seeded with the first result. At a pressure ratio of exactly one the SDK
-  returned a NaN on this target.
+  returned a NaN under QEMU. The equal-pressure flow and equal-bank TC cases
+  also returned NaNs there. Physical ECU outputs and floating-point exception
+  behavior for these boundary cases have not been measured.
 - TC runs with ten explicit floating-point package fields and one signed
   throttle count, matching the archived object's debug types. Changing the
   throttle count or relative bank pressures changes the output.
