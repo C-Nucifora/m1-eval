@@ -142,7 +142,9 @@ pub(crate) fn dispatch_with_runtime(
             {
                 validate_arity(&library_object, object, method, args.len())?;
             }
-            if library_object == "CanComms" && method == "RxOpenStandardBuffered" {
+            if library_object == "CanComms"
+                && matches!(method, "RxOpenStandardBuffered" | "RxOpenExtendedBuffered")
+            {
                 validate_catalogued_argument_families(&library_object, method, object, args)?;
             }
             io_stub::call_with_runtime(&library_object, object, method, args, site, ctx, runtime)
@@ -461,6 +463,24 @@ fn table_site_index(value: &Value) -> Option<usize> {
     }
 }
 
+fn call_overloads(object: &str, method: &str) -> Vec<&'static intrinsics::Overload> {
+    let mut overloads = intrinsics::get().library_overloads(object, method);
+    // M1 System 1.4.0.0108 can_rx.h declares the same (bus, bigendian)
+    // overload for both buffered opens. Typecheck 0.52 only records Standard's.
+    if object == "CanComms"
+        && method == "RxOpenExtendedBuffered"
+        && !overloads.iter().any(|sig| sig.params.len() == 2)
+    {
+        overloads.extend(
+            intrinsics::get()
+                .library_overloads(object, "RxOpenStandardBuffered")
+                .into_iter()
+                .filter(|sig| sig.params.len() == 2),
+        );
+    }
+    overloads
+}
+
 /// Validate the argument count of a library-object call against the intrinsic
 /// signature registry. The method must exist on the object (else
 /// [`EvalError::UnsupportedBuiltin`]) and `argc` must match some overload's
@@ -471,7 +491,7 @@ fn validate_arity(
     method: &str,
     argc: usize,
 ) -> Result<(), EvalError> {
-    let overloads = intrinsics::get().library_overloads(library_object, method);
+    let overloads = call_overloads(library_object, method);
     if overloads.is_empty() {
         // The registry lists no such method on this object.
         return Err(unsupported(source_object, method));
@@ -539,8 +559,7 @@ fn validate_catalogued_argument_families(
     source_object: &str,
     args: &[Value],
 ) -> Result<(), EvalError> {
-    let overload = intrinsics::get()
-        .library_overloads(library_object, method)
+    let overload = call_overloads(library_object, method)
         .into_iter()
         .find(|overload| overload.params.len() == args.len())
         .expect("arity was validated against the same intrinsic catalogue");
@@ -1586,34 +1605,36 @@ mod tests {
 
     #[test]
     fn buffered_can_open_validates_both_overloads_before_serving_io_override() {
-        let mut h = Harness::new();
-        h.env
-            .set_io_override("CanComms.RxOpenStandardBuffered", Value::m1_unsigned(1));
-        let bus = Value::m1_integer(2);
-        let mask = Value::m1_unsigned(0);
-        let endian = Value::Bool(true);
-        for args in [
-            vec![bus.clone(), endian.clone()],
-            vec![bus.clone(), mask.clone(), mask.clone(), endian.clone()],
-        ] {
-            assert_eq!(
-                h.call("CanComms", "RxOpenStandardBuffered", &args).unwrap(),
-                Value::m1_unsigned(1)
-            );
-        }
-        for args in [
-            vec![bus.clone(), mask.clone()],
-            vec![bus.clone(), endian.clone(), mask.clone(), endian.clone()],
-        ] {
+        for method in ["RxOpenStandardBuffered", "RxOpenExtendedBuffered"] {
+            let mut h = Harness::new();
+            h.env
+                .set_io_override(format!("CanComms.{method}"), Value::m1_unsigned(1));
+            let bus = Value::m1_integer(2);
+            let mask = Value::m1_unsigned(0);
+            let endian = Value::Bool(true);
+            for args in [
+                vec![bus.clone(), endian.clone()],
+                vec![bus.clone(), mask.clone(), mask.clone(), endian.clone()],
+            ] {
+                assert_eq!(
+                    h.call("CanComms", method, &args).unwrap(),
+                    Value::m1_unsigned(1)
+                );
+            }
+            for args in [
+                vec![bus.clone(), mask.clone()],
+                vec![bus.clone(), endian.clone(), mask.clone(), endian.clone()],
+            ] {
+                assert!(matches!(
+                    h.call("CanComms", method, &args),
+                    Err(EvalError::TypeError { .. })
+                ));
+            }
             assert!(matches!(
-                h.call("CanComms", "RxOpenStandardBuffered", &args),
-                Err(EvalError::TypeError { .. })
+                h.call("CanComms", method, &[bus, mask, endian]),
+                Err(EvalError::BadCall { .. })
             ));
         }
-        assert!(matches!(
-            h.call("CanComms", "RxOpenStandardBuffered", &[bus, mask, endian]),
-            Err(EvalError::BadCall { .. })
-        ));
     }
 
     // ---- pure library dispatch ----
