@@ -1042,15 +1042,14 @@ fn resolve_function<'a>(loaded: &'a Loaded, name: &str) -> Result<Scheduled<'a>,
             let target = format!("{name}.m1scr");
             loaded.scripts.iter().find(|s| s.name == target)
         })
-        // Then map a canonical function path back to its backing script via the
-        // project's filename association.
+        // Resolve the function symbol independently of its script filename.
         .or_else(|| {
-            loaded.scripts.iter().find(|s| {
+            let name = name.strip_prefix("Root.").unwrap_or(name);
+            loaded.scripts.iter().find(|script| {
                 loaded
                     .project
-                    .function_symbol_for_script(&s.name)
-                    .as_deref()
-                    == Some(name)
+                    .function_symbol_for_script(&script.name)
+                    .is_some_and(|symbol| symbol.strip_prefix("Root.").unwrap_or(&symbol) == name)
             })
         })
         .ok_or_else(|| EvalError::UnresolvedSymbol {
