@@ -56,7 +56,7 @@ and read `Trace::exprs` by script name and byte offset. Clients that need to
 execute isolated syntax nodes or manipulate individual operator states must
 pin the evaluator revision because the engine has no equivalent operation.
 
-### Release notes for 0.6.x
+### Release notes for 0.6.3
 
 This release documents the supported interface and keeps existing import
 paths callable. It adds a crate-root import for `DefaultedInput`. The
