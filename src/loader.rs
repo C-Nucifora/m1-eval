@@ -264,29 +264,41 @@ fn collect_extension_paths_rec(
         // Follow linked scripts and source directories just like ordinary files.
         // Canonical ancestor paths above reject directory cycles without
         // discarding distinct project-relative names for the same directory.
-        let metadata =
-            std::fs::metadata(&path).map_err(|error| EvalError::UnsupportedConstruct {
-                kind: format!("cannot inspect project path {}: {error}", path.display()),
-                at: 0,
-            })?;
+        // Match script extensions exactly, as in conformance bundle hashing.
+        // CAN databases accept mixed-case extensions.
+        let matches_extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                if extension == "m1scr" {
+                    ext == extension
+                } else {
+                    ext.eq_ignore_ascii_case(extension)
+                }
+            });
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !matches_extension => {
+                continue;
+            }
+            Err(error) => {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!("cannot inspect project path {}: {error}", path.display()),
+                    at: 0,
+                });
+            }
+        };
         if metadata.is_dir() {
             collect_extension_paths_rec(&path, extension, out, ancestors)?;
-        } else if extension == "m1scr" && path.extension().is_some_and(|ext| ext == "m1scr") {
-            if !metadata.is_file() {
+        } else if matches_extension {
+            if metadata.is_file() {
+                out.push(path);
+            } else if extension == "m1scr" {
                 return Err(EvalError::UnsupportedConstruct {
                     kind: format!("cannot read script {}: not a regular file", path.display()),
                     at: 0,
                 });
             }
-            out.push(path);
-        } else if extension != "m1scr"
-            && metadata.is_file()
-            && path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-        {
-            out.push(path);
         }
     }
     ancestors.remove(&canonical);
