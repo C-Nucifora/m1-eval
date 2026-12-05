@@ -5,6 +5,7 @@ The vendored `m1-typecheck` catalogue target `m1-build-2026-06` records seven
 methods from M1 Build help-pane captures. Those captures establish names,
 argument families, return families, and short descriptions. They do not contain
 the formulas or state rules needed for an internal evaluator implementation.
+The [SDK reference vectors](#sdk-reference-vectors) below cover the arithmetic and bank accesses for a specific runtime.
 The catalogue's generated `stateful` marker is not behavioral evidence and is
 not used to infer any of those missing rules.
 
@@ -25,10 +26,10 @@ effect. If no adapter handles a call, evaluation returns
 | `MPSE.PressureRatioFactor` | `(FloatingPoint pr) -> FloatingPoint`; `pr` is documented as 0 to 1 | Adapter-backed, required | Its input is explicit and deterministic, but the computation is unknown | Pressure-ratio equation, constants, choked-flow boundary, and M1 rounding |
 | `MPSE.Solve` | `(UnsignedInteger n, FloatingPoint dt, pup, tup, map, mat, taf, mvol, mafp, mafe, mafs, k) -> FloatingPoint` | Adapter-backed, required | Its inputs and time step are explicit, but the update law is unknown | Integration equation, step ordering, unit convention, and Kalman update |
 | `MPSE.ThrottleMassFlow` | `(FloatingPoint map, pup, tup, taf) -> FloatingPoint` | Adapter-backed, required | Its inputs are explicit and deterministic, but the computation is unknown | Units, gas constants, throttle-area-factor definition, reverse-flow behavior, and choked-flow boundary |
-| `TC.CO` | `() -> FloatingPoint` | Adapter-backed, required | The zero-argument call depends on hidden package or physical state | Implicit package state, calibration, and physical inputs used for crossover mass flow |
-| `TC.TP` | `(FloatingPoint map, flow) -> FloatingPoint` | Adapter-backed, required | Its direct inputs are explicit, but its calibration and model are hidden | Inverse throttle model, calibration inputs, valid domain, and M1 rounding |
-| `Switch.Get` | `(Integer idx) -> Integer`; `idx` is documented as 0 to 63 | Adapter-backed, required | The index is explicit, but the persistent bank and external state are hidden | Bank initial values, scope, lifetime, ordering, and external side effects |
-| `Switch.Set` | `(Integer idx, Integer val) -> Void`; `idx` is documented as 0 to 63 | Adapter-backed, required | The arguments are explicit, but the persistent bank and side effect are hidden | Bank initial values, scope, lifetime, ordering, and external side effects |
+| `TC.CO` | `() -> FloatingPoint` | Adapter-backed, required | The zero-argument call depends on hidden package or physical state | Bindings for the package channels and calibration used for crossover mass flow |
+| `TC.TP` | `(FloatingPoint map, flow) -> FloatingPoint` | Adapter-backed, required | Its direct inputs are explicit, but its calibration and model are hidden | Package bindings, inverse throttle model, and numerical behavior beyond the recorded cases |
+| `Switch.Get` | `(Integer idx) -> Integer`; `idx` is documented as 0 to 63 | Adapter-backed, required | The index is explicit, but the persistent bank and external state are hidden | ECU startup/reset lifetime, package integration, and external writers |
+| `Switch.Set` | `(Integer idx, Integer val) -> Void`; `idx` is documented as 0 to 63 | Adapter-backed, required | The arguments are explicit, but the persistent bank and side effect are hidden | ECU startup/reset lifetime, package integration, and external writers |
 
 ## Adapter boundary
 
@@ -50,18 +51,40 @@ The adapter receives the canonical receiver, source spelling, exact call site,
 normalized arguments, and evaluator time. Successful calls record adapter
 provenance in the trace and mark the source-spelled call externally driven.
 
-## Evidence needed for direct models
+## SDK reference vectors
 
-This catalogue is signature evidence, not behavioral verification. No method in
-this group meets the README's `Verified` definition.
+The [29 reference values](../tests/sdk-oracle/expected.tsv) come from executing
+SDK 01.04.00.0108 code under QEMU's e500v2 PowerPC SPE CPU. The harness calls
+the original MPSE and TC objects from `libecu.a` and compiles the original
+Switch inline accessors against the archive's shared 64-entry switch bank.
+Each output is one hexadecimal 32-bit word. MPSE and TC words are binary32
+values. Switch words preserve signed integer bits. The [case definitions](../tests/sdk-oracle/cases.c)
+give the inputs and ordering.
 
-An internal MPSE or TC implementation needs either a published authoritative
-formula with all unit and boundary conventions or committed M1 output vectors.
-Vectors should cover domain boundaries, signed inputs where allowed, binary32
-rounding, and repeated `MPSE.Solve` steps.
+- MPSE covers the pressure-ratio boundary, forward and reverse throttle flow,
+  negative area, a single solve step, four substeps and a subsequent step
+  seeded with the first result. At a pressure ratio of exactly one the SDK
+  returned a NaN on this target.
+- TC runs with ten explicit floating-point package fields and one signed
+  throttle count, matching the archived object's debug types. Changing the
+  throttle count or relative bank pressures changes the output.
+- Switch starts a fresh process, writes indices 0 and 63, reads the bank from
+  a second call site and overwrites index 63. ELF startup zeroes the bank in
+  this harness. ECU reset persistence and possible external writers require
+  separate evidence.
 
-An internal Switch bank needs captured evidence for its initial contents,
-whether state is ECU-global or scoped, visibility between call sites and
-functions, same-tick ordering, reset lifetime, and any external side effect.
-Until that evidence exists, m1-eval will not invent a bank or treat `Set` as a
-no-op.
+To reproduce the capture, supply the SDK and vendor runtime in the layout
+listed in [sdk.sha256](../tests/sdk-oracle/sdk.sha256). The repository contains
+the probe, hashes and results. Supply the original libraries and headers
+locally. The recorded run used Clang 21.1.8, GNU PowerPC binutils 2.46, and
+qemu-ppc 10.2.1 on Linux.
+
+```sh
+tests/sdk-oracle/check.sh /path/to/toolchain-target-inputs
+```
+
+The check verifies all four pinned inputs and compares every output word.
+These vectors establish SDK behavior for the supplied inputs. M1 Sim capture
+and physical ECU validation remain open. The evaluator still needs a direct
+MPSE model, package-state bindings for TC and an explicit lifecycle for
+Switch before it can run these cases without an adapter.

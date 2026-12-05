@@ -1,0 +1,4 @@
+f0664eeb67e8acd02c8452cdb59da54d866c8356bbdc1439acefcdadcbfd806e  sdk-01.04.00.0108/lib/libecu.a
+70c88e32d9971604bfef1035408a922f6bfe4c35ebeac7b5be048bd7087c810b  vendor-runtime/libgcc.a
+2f6517fd7fd59c7dc9f14ecf9ea8e2d7589549ebaf5918f812b1188a278e50fb  sdk-01.04.00.0108/lib/libc.a
+74ae9bb4310958631ac1330ebe9cdaa86b457a1e3d2e2228a6cf94b6472960a1  sdk-01.04.00.0108/include/ecu/switch.h
