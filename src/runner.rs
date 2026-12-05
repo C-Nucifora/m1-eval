@@ -159,12 +159,12 @@ fn run_inner(
 /// `base_rate_hz` is required (the scenario parser already enforces this; this is
 /// a defensive belt-and-braces check).
 fn require_base_rate(scenario: &Scenario) -> Result<f64, EvalError> {
-    if scenario.base_rate_hz > 0.0 {
+    if scenario.base_rate_hz.is_finite() && scenario.base_rate_hz > 0.0 {
         Ok(scenario.base_rate_hz)
     } else {
         Err(EvalError::UnsupportedConstruct {
             kind: format!(
-                "base_rate_hz must be positive, got {}",
+                "base_rate_hz must be finite and positive, got {}",
                 scenario.base_rate_hz
             ),
             at: 0,
@@ -180,8 +180,8 @@ fn require_base_rate(scenario: &Scenario) -> Result<f64, EvalError> {
 /// yield a 1000 Hz base, never a rounded 2.5-tick period. An empty schedule
 /// with no pinned base has no rate to derive — fail loud.
 fn resolve_base_rate(scenario: &Scenario, schedule: &[ScheduledRated]) -> Result<f64, EvalError> {
-    if scenario.base_rate_hz > 0.0 {
-        return Ok(scenario.base_rate_hz);
+    if scenario.base_rate_hz != 0.0 {
+        return require_base_rate(scenario);
     }
     if schedule.is_empty() {
         return Err(EvalError::UnsupportedConstruct {
@@ -1342,13 +1342,16 @@ fn run_counterfactual_inner(
             at: 0,
         });
     }
-    let base_rate_hz = cfg.base_rate_hz;
     if !cfg.duration_s.is_finite() || cfg.duration_s < 0.0 {
         return Err(EvalError::UnsupportedConstruct {
-            kind: "counterfactual duration_s must be finite and non-negative".into(),
+            kind: format!(
+                "counterfactual duration_s must be finite and non-negative, got {}",
+                cfg.duration_s
+            ),
             at: 0,
         });
     }
+    let base_rate_hz = cfg.base_rate_hz;
     let duration_s = if cfg.duration_s > 0.0 {
         cfg.duration_s
     } else {

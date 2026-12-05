@@ -1054,6 +1054,16 @@ fn raw_kind(
                     at: 0,
                 });
             }
+            if points.iter().any(|(time, _)| !time.is_finite())
+                || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
+            {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!(
+                        "{what} {name:?} series times must be finite and strictly increasing"
+                    ),
+                    at: 0,
+                });
+            }
             Ok(InputKind::Series(
                 points
                     .into_iter()
