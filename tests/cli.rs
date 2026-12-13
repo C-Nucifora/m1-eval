@@ -229,6 +229,16 @@ fn coverage_prints_report() {
 }
 
 #[test]
+fn project_filename_resolves_scripts_in_current_directory() {
+    Command::cargo_bin("m1-eval")
+        .unwrap()
+        .current_dir(mini_dir())
+        .args(["--project", "Project.m1prj", "--coverage"])
+        .assert()
+        .success();
+}
+
+#[test]
 fn missing_project_is_usage_error() {
     // No --project and no Project.m1prj discoverable from a temp cwd → exit 2.
     let tmp = tempfile::tempdir().unwrap();
