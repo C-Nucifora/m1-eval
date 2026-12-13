@@ -563,6 +563,8 @@ fn tick_loop(
     // shared env (no trace tick is open yet) and surface via the zero-order
     // hold from tick 0 on. dt is the base period — startup code has no rate of
     // its own, and its stateful operators see one nominal step.
+    // Startup and the first periodic pass share the same tick.
+    let tick_budget = *budget;
     let mut startup_written = BTreeSet::new();
     if !startup.is_empty() {
         // Startup has no time-axis row. Capture hardware metadata separately so
@@ -621,6 +623,9 @@ fn tick_loop(
     }
 
     for i in 0..ticks {
+        if i != 0 {
+            *budget = tick_budget;
+        }
         let t = i as f64 / base_rate_hz;
 
         // 1. Seed inputs (resampled at t), then layer overrides on top. A
@@ -1442,7 +1447,11 @@ fn run_counterfactual_inner(
     // reading a channel the log does not carry is a genuine error, not a guess.
     env.default_unseeded_channels = false;
 
+    let tick_budget = *budget;
     for i in 0..ticks {
+        if i != 0 {
+            *budget = tick_budget;
+        }
         let t = i as f64 / base_rate_hz;
 
         // 1. Seed every logged channel from the log (zero-order hold) — the ground
@@ -1947,7 +1956,7 @@ const = "oops"
     }
 
     #[test]
-    fn expansion_budget_spans_startup_functions_and_ticks() {
+    fn expansion_budget_includes_startup_and_resets_each_tick() {
         let mut loaded = multirate();
         for script in &mut loaded.scripts {
             script.cst = m1_core::parse("expand (i = 1 to 2) {}");
@@ -1984,7 +1993,7 @@ const = "oops"
             sched: resolve_function(&loaded, "MR.Fast Writer").unwrap(),
             rate_hz: 100.0,
         }];
-        for (limit, succeeds) in [(3, false), (4, true)] {
+        for (limit, succeeds) in [(1, false), (2, true)] {
             let mut budget = crate::budget::ExpansionBudget {
                 iterations_left: limit,
                 ..Default::default()
@@ -2021,7 +2030,7 @@ const = "oops"
         let log = Log::from_csv("time,Root.Caller.Input\n0,3\n0.01,3\n", "budget test").unwrap();
         let overrides = [Override::parse("Root.Caller.Input=Helper.Compute(3.0)").unwrap()];
         let cfg = CounterfactualCfg {
-            duration_s: 0.01,
+            duration_s: 0.02,
             base_rate_hz: 100.0,
         };
         for (limit, succeeds) in [(4, false), (5, true)] {

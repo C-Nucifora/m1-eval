@@ -69,9 +69,9 @@ run is limited to 1,000,000 base ticks and rejects larger requests before
 execution or trace allocation. This is an evaluator resource limit, not an
 M1 language limit. Channel count and script cost still affect memory and runtime.
 
-Expansion also has a run-wide budget of 100,000 loop-body iterations and 8 MiB
-of generated source. Startup, periodic functions, nested calls and
-counterfactual overrides share that budget. Direct expression or statement API
+Each tick allows 100,000 expansion iterations and 8 MiB of generated source.
+Periodic functions, nested calls and counterfactual overrides share that
+budget. Startup uses the first tick’s budget. Direct expression or statement API
 calls each start a fresh budget. Oversized ranges fail before allocation, and
 generated text is charged before it is copied or parsed. These limits bound
 expansion work, not total process memory.

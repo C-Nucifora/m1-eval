@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Run-wide limits for repeated expansion and parsing, not M1 language bounds.
+//! Expansion limits shared by all calls within a simulation tick.
 
 use crate::EvalError;
 
 pub(crate) const MAX_EXPANSIONS: u64 = 100_000;
 pub(crate) const MAX_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
 pub(crate) struct ExpansionBudget {
     pub(crate) iterations_left: u64,
     pub(crate) bytes_left: usize,
@@ -30,7 +31,7 @@ impl ExpansionBudget {
         self.iterations_left = self.iterations_left.checked_sub(count).ok_or_else(|| {
             EvalError::UnsupportedConstruct {
                 kind: format!(
-                    "expand iteration budget exhausted in {script} (limit {MAX_EXPANSIONS} per run)"
+                    "expand iteration budget exhausted in {script} (limit {MAX_EXPANSIONS} per tick or direct call)"
                 ),
                 at,
             }
@@ -46,7 +47,7 @@ impl ExpansionBudget {
     ) -> Result<(), EvalError> {
         self.bytes_left = count.and_then(|count| self.bytes_left.checked_sub(count)).ok_or_else(|| {
             EvalError::UnsupportedConstruct {
-                kind: format!("expand generated-source budget exhausted in {script} (limit {MAX_EXPANSION_BYTES} bytes per run)"),
+                kind: format!("expand generated-source budget exhausted in {script} (limit {MAX_EXPANSION_BYTES} bytes per tick or direct call)"),
                 at,
             }
         })?;
@@ -54,7 +55,7 @@ impl ExpansionBudget {
     }
 }
 
-/// Direct API calls own their budget; scheduled calls borrow the run's budget.
+/// Direct API calls own their budget; scheduled calls borrow the tick's budget.
 pub(crate) enum Budget<'a> {
     Owned(ExpansionBudget),
     Shared(&'a mut ExpansionBudget),
