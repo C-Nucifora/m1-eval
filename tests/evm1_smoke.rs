@@ -699,3 +699,59 @@ fn zero_denominator_neutralization_is_structural_and_minimal() {
         "the helper derives a parameter from the denominator instead of a corpus path"
     );
 }
+
+fn replay_corpus_references(corpus_variable: &str, fixtures_variable: &str) {
+    let fixtures = std::env::var_os(fixtures_variable)
+        .unwrap_or_else(|| panic!("numerical replay requires {fixtures_variable}"));
+    let corpus = corpus_dir(corpus_variable)
+        .unwrap_or_else(|| panic!("{fixtures_variable} requires {corpus_variable}"));
+    let layout = discover_corpus(&corpus).expect("discover reference project");
+    let project = layout.project.canonicalize().unwrap();
+    let config = layout.config.canonicalize().unwrap();
+    assert!(
+        !fixtures.is_empty(),
+        "{fixtures_variable} must name a reference capture"
+    );
+
+    for path in std::env::split_paths(&fixtures) {
+        let path = path.canonicalize().expect("resolve reference fixture");
+        let fixture =
+            m1_eval::ConformanceFixture::from_path(&path).expect("parse reference fixture");
+        assert_ne!(
+            fixture.provenance.kind,
+            m1_eval::ProvenanceKind::Synthetic,
+            "{} must contain independently obtained reference values",
+            path.display()
+        );
+        let root = path.parent().unwrap().join(&fixture.project.root);
+        assert_eq!(
+            root.join(&fixture.project.project).canonicalize().unwrap(),
+            project,
+            "reference must replay the configured corpus project"
+        );
+        let calibration = fixture
+            .project
+            .config
+            .as_ref()
+            .expect("reference must identify its calibration");
+        assert_eq!(
+            root.join(calibration).canonicalize().unwrap(),
+            config,
+            "reference must replay the configured corpus calibration"
+        );
+        m1_eval::run_conformance_fixture(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}
+
+#[test]
+#[ignore = "requires an EV project and independent EV reference fixtures"]
+fn ev_numerical_references() {
+    replay_corpus_references(EV_ENV, "M1_EVAL_EV_REFERENCE_FIXTURES");
+}
+
+#[test]
+#[ignore = "requires an AV project and independent AV reference fixtures"]
+fn av_numerical_references() {
+    replay_corpus_references(AV_ENV, "M1_EVAL_AV_REFERENCE_FIXTURES");
+}

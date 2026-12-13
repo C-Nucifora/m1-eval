@@ -1,0 +1,38 @@
+MPSE.PressureRatioFactor 0	3f800000
+MPSE.PressureRatioFactor 0.25	3f800000
+MPSE.PressureRatioFactor 0.5	3f800000
+MPSE.PressureRatioFactor 0.528	3f800000
+MPSE.PressureRatioFactor 0x3f073d79	3f800000
+MPSE.PressureRatioFactor 0x3f073d7a	3f806175
+MPSE.PressureRatioFactor 0x3f073d7b	3f806174
+MPSE.PressureRatioFactor 0.529	3f8056c1
+MPSE.PressureRatioFactor 0.75	3f52eab4
+MPSE.PressureRatioFactor 0.9	3f0eebf2
+MPSE.PressureRatioFactor 0.99	3e3bb47b
+MPSE.PressureRatioFactor 1	7fc00000
+MPSE.ThrottleMassFlow low	3a191b65
+MPSE.ThrottleMassFlow forward	39e7204b
+MPSE.ThrottleMassFlow forward heated	39df9fa9
+MPSE.ThrottleMassFlow forward negative area	b9e7204b
+MPSE.ThrottleMassFlow near equilibrium	38e085e7
+MPSE.ThrottleMassFlow equal pressure	7fc00000
+MPSE.ThrottleMassFlow reverse	b9aaf49e
+MPSE.ThrottleMassFlow negative area	ba0b9cc6
+MPSE.Solve single step	479c6f27
+MPSE.Solve zero elapsed time	479c4000
+MPSE.Solve zero gain	47944314
+MPSE.Solve four substeps	479c6f1e
+MPSE.Solve subsequent step	479c9e37
+TC.TP single throttle	42270a4a
+TC.TP single throttle half flow	4185a1d4
+TC.CO single throttle	00000000
+TC.TP two throttles	41a70a4a
+TC.CO unequal banks	39b413a7
+TC.CO unequal banks zero area	00000000
+TC.CO reversed banks	b944da67
+TC.CO equal banks	7fc00000
+Switch.Get ELF initial 0	00000000
+Switch.Get ELF initial 63	00000000
+Switch.Get independent index 0	12345678
+Switch.Get second call site 63	ffffffef
+Switch.Get after overwrite 63	0000002a

@@ -127,7 +127,12 @@ pub(crate) fn numeric_value_path(canon: &str, project: &Project) -> Option<Strin
 pub(crate) fn unscheduled_value_path(canon: &str, project: &Project) -> Option<String> {
     let symbol = project.symbols().get(canon)?;
     match symbol.kind {
-        SymbolKind::Channel if is_numeric_source(canon, project) => Some(canon.to_string()),
+        SymbolKind::Channel
+            if is_numeric_source(canon, project)
+                || (symbol.value_type == ValueType::Unknown && symbol.declared_type.is_none()) =>
+        {
+            Some(canon.to_string())
+        }
         SymbolKind::Table => numeric_value_path(canon, project),
         _ => None,
     }
@@ -283,7 +288,10 @@ pub(crate) fn get_unscheduled(object: &str, ctx: &mut EvalCtx) -> Result<Value, 
     };
     let value_path = unscheduled_value_path(&canon, ctx.project)
         .ok_or_else(|| unsupported(object, "GetUnscheduled"))?;
-    crate::expr::read_symbol(&value_path, ctx)
+    let value = crate::expr::read_symbol(&value_path, ctx)?;
+    // A channel with no declared type takes its scalar family from its writer.
+    value.m1_scalar()?;
+    Ok(value)
 }
 
 /// Set a writable channel or channel-backed value compound after target-type

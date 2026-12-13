@@ -8,9 +8,18 @@ type-check (`m1-typecheck`) M1; `m1-eval` adds the missing layer — it actually
 time) it evaluates a project's expressions, table lookups, and stateful
 time-domain operators to produce numeric channel values over time.
 
-It is built primarily as a **Rust library** (consumed by `m1-visualiser`, and
-later `m1-lsp`), with a thin CLI on top. The same engine drives a per-channel and
-per-expression value `Trace` that the visualiser overlays on a dependency graph.
+The CLI, `m1-visualiser` and `m1-lsp` use the same Rust library. Its
+[public API and migration guide](docs/library-api.md) covers project loading,
+scenario runs, trace inspection and hardware adapters.
+
+Script selection follows the project's `Filename` attributes. An explicit
+relative path selects that source under the project directory, with either slash
+spelling. A bare filename must be unique among discovered scripts; duplicate matches
+fail with the candidate paths. Functions without `Filename` use the existing
+`Root.Group.Function` to `Group.Function.m1scr` convention. Unselected backup
+scripts do not replace declared sources or become additional executable bodies.
+All discovered scripts remain subject to read and syntax checks, including unused
+sources.
 
 ## Maturity contract
 

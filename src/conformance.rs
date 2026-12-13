@@ -68,7 +68,7 @@ pub struct ProjectBundle {
     /// Optional calibration path, relative to [`ProjectBundle::root`].
     #[serde(default)]
     pub config: Option<PathBuf>,
-    /// Exact manifest of the descriptor, calibration, and discovered scripts.
+    /// Exact manifest of the descriptor, calibration, scripts, and CAN databases.
     pub files: Vec<ProjectFileHash>,
 }
 
@@ -1011,26 +1011,7 @@ fn resolve_and_verify_bundle(
         .project
         .parent()
         .unwrap_or_else(|| Path::new(""));
-    collect_script_paths(fixture, &root, project_dir, &mut expected_paths)?;
-    let mut script_basenames = BTreeMap::new();
-    for path in expected_paths
-        .iter()
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("m1scr"))
-    {
-        let basename = path
-            .file_name()
-            .expect("a normalized script path has a basename")
-            .to_os_string();
-        if let Some(first) = script_basenames.insert(basename, path) {
-            return Err(fixture.invalid(format!(
-                "project bundle contains duplicate script basename {:?}: {} and {}; evaluator loading would be filesystem-order dependent",
-                path.file_name().expect("script path has a basename"),
-                first.display(),
-                path.display()
-            )));
-        }
-    }
-
+    collect_bundle_sources(fixture, &root, project_dir, &mut expected_paths)?;
     let mut manifest = BTreeMap::new();
     for entry in &fixture.project.files {
         validate_relative_path(fixture, &entry.path, "manifest")?;
@@ -1152,7 +1133,7 @@ fn resolve_bundle_file(
     Ok(joined)
 }
 
-fn collect_script_paths(
+fn collect_bundle_sources(
     fixture: &ConformanceFixture,
     root: &Path,
     relative_dir: &Path,
@@ -1199,9 +1180,13 @@ fn collect_script_paths(
             )));
         }
         if file_type.is_dir() {
-            collect_script_paths(fixture, root, &relative, out)?;
+            collect_bundle_sources(fixture, root, &relative, out)?;
         } else if file_type.is_file()
-            && entry.path().extension().and_then(|value| value.to_str()) == Some("m1scr")
+            && entry
+                .path()
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| ext == "m1scr" || ext.eq_ignore_ascii_case("m1dbc"))
         {
             out.insert(relative);
         }

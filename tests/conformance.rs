@@ -420,7 +420,7 @@ fn project_hash_mismatch_fails_before_evaluation() {
 }
 
 #[test]
-fn duplicate_script_basenames_are_rejected_as_nondeterministic() {
+fn duplicate_script_basenames_follow_project_file_selection() {
     let temp = tempfile::tempdir().expect("temp fixture directory");
     let root = copy_mini_bundle(&temp);
     std::fs::create_dir_all(root.join("Duplicate")).expect("create duplicate script directory");
@@ -449,13 +449,31 @@ sha256 = "687fb0e0ac83f5a0c689a9769d82fbf97de4f3250216ea2e5947a4c18b936f09""#;
             1,
         );
     let path = temp.path().join("fixture.toml");
-    std::fs::write(&path, body).expect("write duplicate fixture");
+    std::fs::write(&path, &body).expect("write duplicate fixture");
+    let error = run_conformance_fixture(&path).expect_err("bare reference is ambiguous");
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous script Demo.Update.m1scr")
+    );
 
-    let error = run_conformance_fixture(&path).expect_err("duplicate basenames must fail");
-    let ConformanceError::InvalidFixture { detail, .. } = error else {
-        panic!("expected invalid fixture, got {error}");
-    };
-    assert!(detail.contains("duplicate script basename"));
+    let descriptor = root.join("Project.m1prj");
+    let before = std::fs::read_to_string(&descriptor).unwrap();
+    let after = before.replace(
+        r#"Filename="Demo.Update.m1scr""#,
+        r#"Filename="Scripts/Demo.Update.m1scr""#,
+    );
+    std::fs::write(&descriptor, &after).unwrap();
+    std::fs::write(
+        &path,
+        body.replace(&sha256_hex(&before), &sha256_hex(&after)),
+    )
+    .unwrap();
+    run_conformance_fixture(&path).expect("relative reference selects the hashed script");
+
+    std::fs::write(root.join("network.M1DBC"), b"").unwrap();
+    let error = run_conformance_fixture(&path).expect_err("every loaded CAN database needs a hash");
+    assert!(error.to_string().contains("missing [network.M1DBC]"));
 }
 
 #[test]

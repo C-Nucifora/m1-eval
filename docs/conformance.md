@@ -112,11 +112,16 @@ tolerance = { type = "floating-point", absolute = "0.000001", relative = "0.0000
 ```
 
 `project.files` must be the exact evaluator input set: the project descriptor,
-the selected calibration, and every `.m1scr` below the descriptor's directory.
+the selected calibration, and every script (`.m1scr`) and CAN database
+(`.m1dbc`, case-insensitive) below the descriptor's directory.
 Paths in that manifest are normalized relative paths below `project.root`.
 Symlinks are rejected because the same fixture must hash the same files on every
-machine. Duplicate `.m1scr` basenames are rejected because the evaluator loader
-identifies scripts by basename and could otherwise depend on directory order.
+machine. If two scripts share a basename, the project can select one by its
+relative path. An ambiguous bare filename fails during loading.
+
+For an existing fixture whose project contains CAN databases, add one
+`[[project.files]]` entry per database with its path and lowercase SHA-256
+digest. A missing database entry fails manifest verification before replay.
 
 Initial-state, input, and expected-output paths must be canonical `Channel`
 symbols in the loaded project, not parameters, constants, groups, or functions.
@@ -189,7 +194,7 @@ data is an error rather than a silent approximation.
 2. Record the exact M1 Build and M1 Sim version, UTC time, project purpose,
    calculation rate, selected function or whole-project schedule, and any setup
    that changes the result.
-3. Hash the project descriptor, selected calibration, and all loaded scripts.
+3. Hash the project descriptor, selected calibration, scripts, and CAN databases.
    On systems with `sha256sum`, run it on each manifest file and copy the
    lowercase digest into `project.files`.
 4. Reset M1 Sim before the capture so filters, integrals, timers, static locals,
@@ -245,3 +250,24 @@ hand-derived runner fixture, but it is not M1 output and cannot satisfy
 Gregorian calendar rules and is differentially checked against the Rust `time`
 crate; its M1-specific GPS pivot, leap-second normalization, and timezone
 encoding remain documented assumptions pending a genuine M1 Sim capture.
+
+## EV and AV numerical replay
+
+The corpus tests accept private conformance fixtures with M1 Sim or independent
+reference values. Set the project variable to the checkout matching the capture
+and the reference variable to an OS path list of fixture files.
+
+| Corpus | Project | Reference fixtures |
+| --- | --- | --- |
+| EV | `M1_EVAL_EVM1_DIR` | `M1_EVAL_EV_REFERENCE_FIXTURES` |
+| AV | `M1_EVAL_AVM1_DIR` | `M1_EVAL_AV_REFERENCE_FIXTURES` |
+
+Run `cargo test --test evm1_smoke numerical_references -- --ignored --nocapture`
+for both corpora. To replay just one, filter on `ev_numerical_references` or
+`av_numerical_references`.
+Each gate checks the project and calibration paths against the configured
+checkout before replaying the hashed fixture. Record the firmware revision,
+channel units, calculation rate, and timing alignment in the provenance.
+Include every substituted input in the fixture. Supply startup and cross-rate
+captures alongside stateless, table, and stateful calculations. Ordinary test runs list both numerical tests as ignored. An explicit replay
+fails if its project or reference list is missing.
