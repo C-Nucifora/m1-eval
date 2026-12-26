@@ -110,7 +110,11 @@ pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, Eval
     }
 
     // Discover scripts relative to the project file's directory (mirrors m1-doc).
-    let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
+    // A bare filename has an empty parent, which cannot be canonicalised.
+    let project_dir = project_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let pairs = collect_scripts(project_dir)?;
 
     // Parse each discovered script exactly once; the CSTs are shared with the

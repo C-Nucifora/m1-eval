@@ -1549,6 +1549,8 @@ mod tests {
             ctx.trace = trace;
             let mut runtime = EvalRuntime {
                 time: crate::hardware::EvalTime::periodic(4, 0.04, 0.01, 0.02),
+                coverage: None,
+                expansions: Default::default(),
                 hardware: Some(adapter),
                 serial: crate::expr::SerialRuntime::fresh(),
                 can: crate::expr::CanRuntime::fresh(),
@@ -2519,6 +2521,8 @@ mod tests {
             };
             let mut runtime = EvalRuntime {
                 time: crate::hardware::EvalTime::at_start(0.01),
+                coverage: None,
+                expansions: Default::default(),
                 hardware,
                 serial: crate::expr::SerialRuntime::fresh(),
                 can: crate::expr::CanRuntime::fresh(),

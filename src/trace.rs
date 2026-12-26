@@ -81,6 +81,9 @@ pub struct Trace {
     /// Kept separately from the compatibility columns, whose public shape
     /// cannot represent a missing value before a channel first appears.
     channel_ticks: BTreeMap<String, BTreeMap<usize, ChannelTick>>,
+    /// One time-axis length per call. Zero means the call ran before the
+    /// first tick. A call site can run several times on one tick or skip it.
+    expr_ticks: BTreeMap<(String, usize), Vec<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -245,7 +248,7 @@ impl Trace {
     /// assignments on one tick replace that tick's prior value, leaving the
     /// final assignment as the observable end-of-tick value. A channel first
     /// seen mid-run remains sparse in the public compatibility column; exact
-    /// consumers use the retained tick index through the crate-private accessors.
+    /// consumers use [`Self::channel_sample_at_tick`].
     pub fn record_channel(&mut self, path: impl Into<String>, value: Value) {
         self.record_channel_tick(path.into(), value, false);
     }
@@ -309,6 +312,15 @@ impl Trace {
         })
     }
 
+    /// Read a channel on an exact zero-based tick. The flag is true when the
+    /// sample came from an external source, including a held external input.
+    /// A channel first assigned later in the run has no sample yet.
+    pub fn channel_sample_at_tick(&self, path: &str, tick: usize) -> Option<(&Value, bool)> {
+        self.time.get(tick)?;
+        let value = self.channel_value_at_tick(path, tick)?;
+        Some((value, self.channel_is_external_at_tick(path, tick)))
+    }
+
     /// The final channel value recorded at one exact tick.
     pub(crate) fn channel_value_at_tick(&self, path: &str, tick: usize) -> Option<&Value> {
         self.channel_ticks
@@ -335,7 +347,28 @@ impl Trace {
     /// Record the value of one expression occurrence (keyed by its
     /// `(script, byte_offset)` identity) for the current tick.
     pub fn record_expr(&mut self, site: (String, usize), value: Value) {
+        if let Some(ticks) = self.expr_ticks.get_mut(&site) {
+            ticks.push(self.time.len());
+        } else {
+            self.expr_ticks.insert(site.clone(), vec![self.time.len()]);
+        }
         self.exprs.entry(site).or_default().push(value);
+    }
+
+    /// Return every value recorded at this site on an exact zero-based tick,
+    /// in execution order. Skipped sites and out-of-range ticks return an
+    /// empty slice. In particular, a conditional call never borrows the result
+    /// of its previous execution.
+    pub fn expr_values_at_tick(&self, site: &(String, usize), tick: usize) -> &[Value] {
+        let (Some(ticks), Some(values)) = (self.expr_ticks.get(site), self.exprs.get(site)) else {
+            return &[];
+        };
+        if tick >= self.time.len() || ticks.len() != values.len() {
+            return &[];
+        }
+        let start = ticks.partition_point(|n| *n <= tick);
+        let end = ticks.partition_point(|n| *n <= tick + 1);
+        &values[start..end]
     }
 
     /// Record a default-substituted input (first reader wins — later reads of

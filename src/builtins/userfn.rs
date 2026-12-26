@@ -346,6 +346,8 @@ mod tests {
             };
             let mut runtime = EvalRuntime {
                 time,
+                coverage: None,
+                expansions: Default::default(),
                 hardware,
                 serial: crate::expr::SerialRuntime::fresh(),
                 can: crate::expr::CanRuntime::fresh(),

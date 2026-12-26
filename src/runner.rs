@@ -43,6 +43,7 @@
 use crate::counterfactual::Override;
 use crate::env::{Env, StateStore};
 use crate::error::EvalError;
+use crate::execution_coverage::Tracker;
 use crate::expr::{EvalCtx, EvalRuntime};
 use crate::hardware::{EvalTime, HardwareAdapter};
 use crate::ident::{Target, classify};
@@ -76,7 +77,7 @@ struct Scheduled<'a> {
 /// input, or any evaluation error aborts the run rather than producing a
 /// partially-guessed trace.
 pub fn run(loaded: &Loaded, scenario: &Scenario) -> Result<Trace, EvalError> {
-    run_inner(loaded, scenario, None)
+    run_inner(loaded, scenario, None, None)
 }
 
 /// Run a scenario with a typed external hardware adapter.
@@ -89,13 +90,14 @@ pub fn run_with_adapter(
     scenario: &Scenario,
     hardware: &mut dyn HardwareAdapter,
 ) -> Result<Trace, EvalError> {
-    run_inner(loaded, scenario, Some(hardware))
+    run_inner(loaded, scenario, Some(hardware), None)
 }
 
-fn run_inner(
+pub(crate) fn run_inner(
     loaded: &Loaded,
     scenario: &Scenario,
     hardware: Option<&mut dyn HardwareAdapter>,
+    coverage: Option<&mut Tracker>,
 ) -> Result<Trace, EvalError> {
     match &scenario.mode {
         RunMode::Function(name) => {
@@ -109,7 +111,7 @@ fn run_inner(
                 sched: scheduled,
                 rate_hz: base,
             }];
-            tick_loop(loaded, scenario, &rated, base, None, hardware)
+            tick_loop(loaded, scenario, &rated, base, None, hardware, coverage)
         }
         RunMode::Cone(target) => {
             let base = require_base_rate(scenario)?;
@@ -121,7 +123,7 @@ fn run_inner(
                     rate_hz: base,
                 })
                 .collect();
-            tick_loop(loaded, scenario, &rated, base, None, hardware)
+            tick_loop(loaded, scenario, &rated, base, None, hardware, coverage)
         }
         RunMode::WholeProject => {
             // Plan every periodic function once, then drive the rate-gated tick
@@ -129,7 +131,15 @@ fn run_inner(
             // rate divisor, with its own period as `dt`.
             let (plan, ordered) = build_whole_project_schedule(loaded)?;
             let base = resolve_base_rate(scenario, &ordered)?;
-            tick_loop(loaded, scenario, &ordered, base, Some(&plan), hardware)
+            tick_loop(
+                loaded,
+                scenario,
+                &ordered,
+                base,
+                Some(&plan),
+                hardware,
+                coverage,
+            )
         }
     }
 }
@@ -446,6 +456,7 @@ fn tick_loop(
     base_rate_hz: f64,
     schedule_plan: Option<&SchedulePlan>,
     mut hardware: Option<&mut dyn HardwareAdapter>,
+    mut coverage: Option<&mut Tracker>,
 ) -> Result<Trace, EvalError> {
     validate_tick_grid(scenario.duration_s, base_rate_hz)?;
     let ticks = tick_count(scenario.duration_s, base_rate_hz);
@@ -571,6 +582,8 @@ fn tick_loop(
             };
             let mut runtime = EvalRuntime {
                 time: EvalTime::startup(1.0 / base_rate_hz),
+                coverage: coverage.as_deref_mut(),
+                expansions: Default::default(),
                 hardware: match hardware.as_mut() {
                     Some(hardware) => Some(&mut **hardware),
                     None => None,
@@ -582,6 +595,7 @@ fn tick_loop(
                 .map_err(|e| e.in_script(&sched.script.name, None))?;
         }
         startup_written.extend(startup_trace.channels.keys().cloned());
+        trace.defaulted.extend(startup_trace.defaulted);
         trace.external.extend(startup_trace.external);
         trace.hardware.extend(startup_trace.hardware);
         trace.serial.extend(startup_trace.serial);
@@ -668,6 +682,8 @@ fn tick_loop(
             };
             let mut runtime = EvalRuntime {
                 time: execution_time,
+                coverage: coverage.as_deref_mut(),
+                expansions: Default::default(),
                 hardware: match hardware.as_mut() {
                     Some(hardware) => Some(&mut **hardware),
                     None => None,
@@ -1272,7 +1288,7 @@ pub fn run_counterfactual(
     overrides: &[Override],
     cfg: &CounterfactualCfg,
 ) -> Result<Trace, EvalError> {
-    run_counterfactual_inner(loaded, log, overrides, cfg, None)
+    run_counterfactual_inner(loaded, log, overrides, cfg, None, None)
 }
 
 /// Replay a counterfactual run with a typed external hardware adapter.
@@ -1283,15 +1299,16 @@ pub fn run_counterfactual_with_adapter(
     cfg: &CounterfactualCfg,
     hardware: &mut dyn HardwareAdapter,
 ) -> Result<Trace, EvalError> {
-    run_counterfactual_inner(loaded, log, overrides, cfg, Some(hardware))
+    run_counterfactual_inner(loaded, log, overrides, cfg, Some(hardware), None)
 }
 
-fn run_counterfactual_inner(
+pub(crate) fn run_counterfactual_inner(
     loaded: &Loaded,
     log: &Log,
     overrides: &[Override],
     cfg: &CounterfactualCfg,
     mut hardware: Option<&mut dyn HardwareAdapter>,
+    mut coverage: Option<&mut Tracker>,
 ) -> Result<Trace, EvalError> {
     if !cfg.base_rate_hz.is_finite() || cfg.base_rate_hz <= 0.0 {
         return Err(EvalError::UnsupportedConstruct {
@@ -1452,6 +1469,8 @@ fn run_counterfactual_inner(
                         trace: Some(&mut override_trace),
                     };
                     let mut runtime = EvalRuntime {
+                        coverage: coverage.as_deref_mut(),
+                        expansions: Default::default(),
                         time: EvalTime::periodic(
                             i as u64,
                             t,
@@ -1509,6 +1528,8 @@ fn run_counterfactual_inner(
             };
             let mut runtime = EvalRuntime {
                 time: EvalTime::periodic(i as u64, t, 1.0 / base_rate_hz, plan.dt),
+                coverage: coverage.as_deref_mut(),
+                expansions: Default::default(),
                 hardware: match hardware.as_mut() {
                     Some(hardware) => Some(&mut **hardware),
                     None => None,
