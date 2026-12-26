@@ -11,7 +11,10 @@ m1-eval [--project P] [--config C]
                      [--out trace.json|trace.csv]]
         [--log L.csv|L.ld [--override CH=expr]... [--diff diff.json|diff.csv]
                           [--out trace.json|trace.csv]]
-        [--coverage]
+        [--coverage] [--execution-coverage decisions.json]
+m1-eval extract --log L.csv|L.ld --channel NAME [--channel NAME]...
+        --start SECONDS --end SECONDS --rate-hz HZ --out scenario.json
+        [--project P] [--function F | --target CH]
 m1-eval --conformance FIXTURE [--conformance FIXTURE]...
         [--require-m1-sim-capture]
 ```
@@ -34,8 +37,12 @@ m1-eval --conformance FIXTURE [--conformance FIXTURE]...
 | `--override <CH=expr>` | Pin a logged channel to a constant or expression for the counterfactual run, recomputing only its downstream cone. Repeatable (override several channels). Requires `--log`. |
 | `--diff <PATH>` | Where to write the per-channel logged-vs-counterfactual delta. Format follows the extension (`.csv` / `.json`). Requires `--log`. |
 | `--coverage` | Print the coverage report (supported / assumed / adapter-backed / stubbed / unsupported builtins and constructs, plus the per-function execution `Schedule:`) instead of, or alongside, a run. |
+| `--execution-coverage <PATH>` | Count script calls and decision outcomes during a scenario or log replay. Write a [separate JSON report](execution-coverage.md) to a new file. |
 | `--version`, `-V` | Print the version and exit `0`. |
 | `--help`, `-h` | Print usage and exit `0`. |
+
+Use [`extract`](log-extraction.md) to turn selected log inputs into a
+scenario for a later run. CSV extraction works without a project.
 
 A normal project action requires `--scenario` (to evaluate), `--log` (to replay
 a log), or `--coverage` (to report). A conformance suite is a separate action

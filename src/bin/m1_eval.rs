@@ -23,10 +23,24 @@
 //! (repeatable) replaces channels, only their downstream cone recomputes, and
 //! `--diff` writes the per-channel logged-vs-counterfactual delta.
 
-use clap::{ArgGroup, Parser};
-use m1_eval::{ConformanceOptions, Engine, RunMode, Scenario, run_conformance_suite};
+use clap::{ArgGroup, Parser, Subcommand};
+use m1_eval::{
+    ConformanceOptions, Engine, EvalError, ExecutionCoverage, RunMode, Scenario,
+    run_conformance_suite,
+};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
+
+#[path = "m1_eval/extract.rs"]
+mod extract;
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Save selected inputs from a log window as a local, replayable scenario.
+    Extract(extract::ExtractArgs),
+}
 
 /// Stepped, deterministic evaluator for MoTeC M1 scripts.
 ///
@@ -38,6 +52,7 @@ use std::process;
 #[command(
     name = "m1-eval",
     version,
+    args_conflicts_with_subcommands = true,
     about = "Stepped, deterministic evaluator for MoTeC M1 scripts"
 )]
 #[command(group(
@@ -46,6 +61,9 @@ use std::process;
         .multiple(false)
 ))]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Run a typed conformance fixture. Repeat to run a suite. Each fixture
     /// carries its own project paths, hashes, tick grid, and expected values.
     #[arg(
@@ -61,6 +79,7 @@ struct Args {
             "allow_default_inputs",
             "out",
             "coverage",
+            "execution_coverage",
             "log",
             "overrides",
             "diff"
@@ -117,6 +136,11 @@ struct Args {
     /// assumed, stubbed, or unsupported) instead of, or alongside, running.
     #[arg(long)]
     coverage: bool,
+
+    /// Count script entries and decision outcomes for a scenario or log replay.
+    /// Write a separate JSON report to a new file.
+    #[arg(long, value_name = "PATH")]
+    execution_coverage: Option<PathBuf>,
 
     /// Counterfactual replay: a recorded MoTeC log (CSV, or .ld with
     /// `--features ld`) held as ground truth. Triggers a counterfactual run.
@@ -208,8 +232,124 @@ fn apply_mode_override(
     }
 }
 
+/// Select one runner so a request for coverage never evaluates the project twice.
+fn evaluate<T>(
+    report: Option<&Path>,
+    ordinary: impl FnOnce() -> Result<T, EvalError>,
+    counted: impl FnOnce() -> Result<(T, ExecutionCoverage), EvalError>,
+) -> (T, Option<(&Path, ExecutionCoverage)>) {
+    let result = match report {
+        Some(path) => counted().map(|(value, counts)| (value, Some((path, counts)))),
+        None => ordinary().map(|value| (value, None)),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("m1-eval: {error}");
+        process::exit(1);
+    })
+}
+
+/// New clips and reports contain project data. Keep them private on Unix and
+/// refuse to replace an existing file or follow a final symlink.
+fn write_new(path: &Path, body: &str) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("cannot create file ({e})"))?;
+    if let Err(e) = file
+        .write_all(body.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(format!("cannot write file ({e})"));
+    }
+    Ok(())
+}
+
+/// Reserve the private report before opening the trace or diff. A destination
+/// that appears when we create the report is an alias, including through a
+/// parent symlink, a dangling final symlink or a case-insensitive filesystem.
+fn write_report(
+    path: &Path,
+    coverage: &ExecutionCoverage,
+    outputs: [Option<&Path>; 2],
+) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for output in outputs.into_iter().flatten() {
+        if !output.try_exists().map_err(|e| e.to_string())? {
+            missing.push(output);
+        }
+    }
+    let mut body = serde_json::to_string_pretty(coverage).map_err(|error| error.to_string())?;
+    body.push('\n');
+    write_new(path, &body)?;
+    if missing.iter().any(|p| p.try_exists().unwrap_or(true)) {
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+        eprintln!("m1-eval: --execution-coverage needs a separate output path");
+        process::exit(2);
+    }
+    Ok(())
+}
+
+fn emit(
+    trace: &m1_eval::Trace,
+    out: Option<&Path>,
+    diff: Option<(&Path, &m1_eval::Diff)>,
+    report: Option<(&Path, ExecutionCoverage)>,
+) {
+    if let Some((path, counts)) = &report
+        && let Err(error) = write_report(path, counts, [out, diff.map(|(path, _)| path)])
+    {
+        eprintln!("m1-eval: --execution-coverage {}: {error}", path.display());
+        process::exit(1);
+    }
+    let write = |path: &Path, body: String| {
+        if let Err(error) = fs::write(path, body) {
+            if let Some((report, _)) = &report {
+                let _ = fs::remove_file(report);
+            }
+            eprintln!("m1-eval: {}: {error}", path.display());
+            process::exit(1);
+        }
+    };
+    if let Some(path) = out {
+        write(
+            path,
+            match format_for(path) {
+                OutFormat::Json => trace.to_json(),
+                OutFormat::Csv => trace.to_csv(),
+            },
+        );
+    } else {
+        println!("{}", trace.to_json());
+    }
+    if let Some((path, changes)) = diff {
+        write(
+            path,
+            match format_for(path) {
+                OutFormat::Json => changes.to_json(),
+                OutFormat::Csv => changes.to_csv(),
+            },
+        );
+    }
+}
+
 fn main() {
     let args = Args::parse();
+
+    if let Some(Command::Extract(options)) = args.command {
+        if let Err(error) = extract::run(options) {
+            eprintln!("m1-eval extract: {error}");
+            process::exit(1);
+        }
+        return;
+    }
 
     if !args.conformance.is_empty() {
         let options = ConformanceOptions {
@@ -234,6 +374,24 @@ fn main() {
             }
         }
         return;
+    }
+
+    if let Some(report) = &args.execution_coverage {
+        if args.scenario.is_some() == args.log.is_some() {
+            eprintln!("m1-eval: --execution-coverage requires exactly one of --scenario or --log");
+            process::exit(2);
+        }
+        if args.out.as_ref() == Some(report) || args.diff.as_ref() == Some(report) {
+            eprintln!("m1-eval: --execution-coverage needs a separate output path");
+            process::exit(2);
+        }
+        if report.exists() {
+            eprintln!(
+                "m1-eval: --execution-coverage {} already exists",
+                report.display()
+            );
+            process::exit(1);
+        }
     }
 
     // Resolve the project; no project at all is a usage error (exit 2).
@@ -279,38 +437,17 @@ fn main() {
                 process::exit(1);
             }
         }
-        let cf = match engine.run_counterfactual_diff() {
-            Ok(cf) => cf,
-            Err(e) => {
-                eprintln!("m1-eval: {e}");
-                process::exit(1);
-            }
-        };
-        // The recomputed trace -> --out (or stdout as JSON).
-        match &args.out {
-            Some(out) => {
-                let body = match format_for(out) {
-                    OutFormat::Json => cf.trace.to_json(),
-                    OutFormat::Csv => cf.trace.to_csv(),
-                };
-                if let Err(e) = std::fs::write(out, body) {
-                    eprintln!("m1-eval: {}: {e}", out.display());
-                    process::exit(1);
-                }
-            }
-            None => println!("{}", cf.trace.to_json()),
-        }
-        // The per-channel diff -> --diff (format by extension), if requested.
-        if let Some(diff_path) = &args.diff {
-            let body = match format_for(diff_path) {
-                OutFormat::Json => cf.diff.to_json(),
-                OutFormat::Csv => cf.diff.to_csv(),
-            };
-            if let Err(e) = std::fs::write(diff_path, body) {
-                eprintln!("m1-eval: {}: {e}", diff_path.display());
-                process::exit(1);
-            }
-        }
+        let (cf, report) = evaluate(
+            args.execution_coverage.as_deref(),
+            || engine.run_counterfactual_diff(),
+            || engine.run_counterfactual_diff_with_execution_coverage(),
+        );
+        emit(
+            &cf.trace,
+            args.out.as_deref(),
+            args.diff.as_deref().map(|p| (p, &cf.diff)),
+            report,
+        );
         return;
     }
 
@@ -333,13 +470,11 @@ fn main() {
         // defaulting, never silently disable what the scenario asked for.
         scenario.allow_default_inputs |= args.allow_default_inputs;
 
-        let trace = match engine.run(&scenario) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("m1-eval: {e}");
-                process::exit(1);
-            }
-        };
+        let (trace, report) = evaluate(
+            args.execution_coverage.as_deref(),
+            || engine.run(&scenario),
+            || engine.run_with_execution_coverage(&scenario),
+        );
 
         // Honest accounting: every input the run GUESSED (type-correct startup
         // default under the explicit opt-in) is reported, not silently absorbed.
@@ -356,19 +491,6 @@ fn main() {
             }
         }
 
-        match args.out {
-            Some(out) => {
-                let body = match format_for(&out) {
-                    OutFormat::Json => trace.to_json(),
-                    OutFormat::Csv => trace.to_csv(),
-                };
-                if let Err(e) = std::fs::write(&out, body) {
-                    eprintln!("m1-eval: {}: {e}", out.display());
-                    process::exit(1);
-                }
-            }
-            // No --out: print JSON to stdout.
-            None => println!("{}", trace.to_json()),
-        }
+        emit(&trace, args.out.as_deref(), None, report);
     }
 }

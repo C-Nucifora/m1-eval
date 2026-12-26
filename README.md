@@ -231,7 +231,7 @@ exact call.
 `m1-eval` runs offline. It does not connect to an ECU, sample sensors, perform
 live CAN or serial IO, or reproduce firmware timing. It provides deterministic
 virtual classic-CAN and RS232 buffer models for scenario tests. A
-`Project.m1prj` is always required because it supplies symbols, types, and trigger
+`Project.m1prj` is required for evaluation because it supplies symbols, types, and trigger
 rates. Pass the matching `.m1cfg` when a run needs real parameter values or table
 cells. Without it, an unseeded parameter uses a type-correct externally-driven
 default. Table
@@ -382,15 +382,30 @@ committed fixtures are synthetic (a hand-written CSV and a tiny `.ld` written by
 off the default path. Confirm your MoTeC software-licence (EULA) terms before
 distributing the `.ld` reader.
 
-## Not yet — later phases
+## Reproduce a fault and inspect the run
 
-`m1-eval` is phased; each phase is independently shippable. Phase 1 (the core +
-single-function / dependency-cone runners), Phase 2 (the whole-project multi-rate
-scheduler), and Phase 3 (log-driven counterfactual replay, above) are built. Still
-to come:
+Use [`m1-eval extract`](docs/log-extraction.md) to save selected input
+channels over a window of a local recording. Replay the resulting scenario
+with the script revision you are testing. Keep extracted samples private.
 
-- **Phase 4** — LSP hover-to-evaluate and inline value hints, reusing this
-  library.
+```sh
+m1-eval extract --log run.csv --channel Root.Demo.Speed \
+  --channel Root.Demo.Gain --start 1 --end 1.4 --rate-hz 10 \
+  --function Demo.Update --out clip.json
+m1-eval --project tests/fixtures/mini/Project.m1prj --scenario clip.json \
+  --out trace.json --execution-coverage decisions.json
+```
+
+The [execution report](docs/execution-coverage.md) shows how often the
+run exercised each decision, including unvisited outcomes. Static
+`--coverage` describes which language constructs the evaluator models.
+Neither report establishes agreement with an ECU.
+
+For interactive inspection, [m1-lsp](https://github.com/C-Nucifora/m1-lsp)
+can show simulated channel values on hover. Library clients can use
+`Trace::channel_sample_at_tick` to check a sample's value and source, and
+`Trace::expr_values_at_tick` to read repeated calls without assigning a
+skipped expression to the wrong tick. Both use zero-based tick indices.
 
 ## License & ecosystem
 
