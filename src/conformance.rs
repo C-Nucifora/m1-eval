@@ -68,7 +68,7 @@ pub struct ProjectBundle {
     /// Optional calibration path, relative to [`ProjectBundle::root`].
     #[serde(default)]
     pub config: Option<PathBuf>,
-    /// Exact manifest of the descriptor, calibration, and discovered scripts.
+    /// Exact manifest of the descriptor, calibration, scripts and CAN databases.
     pub files: Vec<ProjectFileHash>,
 }
 
@@ -1011,7 +1011,7 @@ fn resolve_and_verify_bundle(
         .project
         .parent()
         .unwrap_or_else(|| Path::new(""));
-    collect_script_paths(fixture, &root, project_dir, &mut expected_paths)?;
+    collect_source_paths(fixture, &root, project_dir, &mut expected_paths)?;
     let mut script_basenames = BTreeMap::new();
     for path in expected_paths
         .iter()
@@ -1152,7 +1152,7 @@ fn resolve_bundle_file(
     Ok(joined)
 }
 
-fn collect_script_paths(
+fn collect_source_paths(
     fixture: &ConformanceFixture,
     root: &Path,
     relative_dir: &Path,
@@ -1199,11 +1199,15 @@ fn collect_script_paths(
             )));
         }
         if file_type.is_dir() {
-            collect_script_paths(fixture, root, &relative, out)?;
-        } else if file_type.is_file()
-            && entry.path().extension().and_then(|value| value.to_str()) == Some("m1scr")
-        {
-            out.insert(relative);
+            collect_source_paths(fixture, root, &relative, out)?;
+        } else if file_type.is_file() {
+            // Match both extension rules used by the loader. Even a DBC
+            // outside the script folder changes the runtime CAN model.
+            if let Some(ext) = relative.extension().and_then(|s| s.to_str())
+                && (ext == "m1scr" || ext.eq_ignore_ascii_case("m1dbc"))
+            {
+                out.insert(relative);
+            }
         }
     }
     Ok(())
