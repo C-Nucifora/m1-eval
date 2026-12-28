@@ -34,13 +34,13 @@ fn run(project: &Path, scenario: &str) -> Trace {
         } else {
             project.join(&event.script)
         };
-        let script = std::fs::read_to_string(path).unwrap();
+        let script = m1_workspace::read_text(&path).unwrap();
         assert!(!script[event.offset..event.end].is_empty());
     }
     trace
 }
 
-fn mini(source: &str) -> Trace {
+fn mini(source: impl AsRef<[u8]>) -> Trace {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(
         fixture("mini").join("Project.m1prj"),
@@ -67,6 +67,26 @@ fn event(events: &[DebugEvent], tick: u64, kind: &str, name: &str) -> usize {
         .iter()
         .position(|e| e.tick == tick && e.kind == kind && e.name == name)
         .unwrap_or_else(|| panic!("missing tick {tick} {kind} {name}"))
+}
+
+#[test]
+fn event_offsets_match_editor_text_for_windows_1252_and_utf8_bom_scripts() {
+    let text = "// coolant °C\nOutput = Speed * Gain;\n";
+    for source in [
+        b"// coolant \xb0C\nOutput = Speed * Gain;\n".to_vec(),
+        format!("\u{feff}{text}").into_bytes(),
+    ] {
+        let trace = mini(source);
+        let events = trace.debug_events().unwrap();
+        for (kind, name, expected) in [
+            ("read", "Root.Demo.Speed", "Speed"),
+            ("read", "Root.Demo.Gain", "Gain"),
+            ("write", "Root.Demo.Output", "Output"),
+        ] {
+            let e = &events[event(events, 0, kind, name)];
+            assert_eq!(&text[e.offset..e.end], expected);
+        }
+    }
 }
 
 #[test]

@@ -414,13 +414,13 @@ fn signature_scalar_kind(raw: &str) -> Option<M1ScalarKind> {
         _ => None,
     }
 }
-/// Read a MoTeC XML file as text, decoding lossily so Windows-1252 exports do not
-/// abort the load. Maps IO failure onto a fail-loud [`EvalError`].
+
+/// Use the project model's decoder so calibration and trigger names match.
 fn read_xml(path: &Path) -> Result<String, EvalError> {
     let bytes = std::fs::read(path).map_err(|e| EvalError::MissingCalibration {
         path: format!("{}: {e}", path.display()),
     })?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(m1_workspace::decode(bytes))
 }
 
 /// Map a `m1-typecheck` `LoadError` onto our fail-loud [`EvalError`]. A project
@@ -484,7 +484,8 @@ fn collect_scripts(
             kind: format!("cannot read script {}: {error}", path.display()),
             at: 0,
         })?;
-        out.push((name, String::from_utf8_lossy(&bytes).into_owned()));
+        // Trace offsets must index the same decoded text as the editor.
+        out.push((name, m1_workspace::decode(bytes)));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
@@ -502,6 +503,31 @@ mod tests {
 
     fn virtual_can_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/virtual_can")
+    }
+
+    #[test]
+    fn windows_1252_calibration_keys_match_the_loaded_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project.m1prj");
+        let cfg = temp.path().join("parameters.m1cfg");
+        let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj"))
+            .unwrap()
+            .replace("Demo.Gain", "Demo.Café Gain");
+        std::fs::write(
+            &project,
+            m1_workspace::encode(&xml, m1_workspace::Encoding::Windows1252),
+        )
+        .unwrap();
+        std::fs::write(&cfg, b"<Configuration><Parameter Name=\"Demo.Caf\xe9 Gain\"><Cell Type=\"f32\">2.5</Cell></Parameter></Configuration>").unwrap();
+        let loaded = load(&project, Some(&cfg)).unwrap();
+        assert!(
+            loaded
+                .project
+                .symbols()
+                .get("Root.Demo.Café Gain")
+                .is_some()
+        );
+        assert_eq!(loaded.calib.params["Demo.Café Gain"].as_f64(), 2.5);
     }
 
     #[cfg(unix)]

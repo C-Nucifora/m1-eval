@@ -31,6 +31,9 @@ toml = "1.1"
 roxmltree = "0.21"
 m1-core = { git = "https://github.com/C-Nucifora/m1-core.git", tag = "v0.15.0" }
 m1-typecheck = { git = "https://github.com/C-Nucifora/m1-typecheck.git", tag = "v0.51.0" }
+# Keep this tag aligned with m1-typecheck when updating the toolchain. Script
+# offsets and calibration keys must use the same decoder as the project model.
+m1-workspace = { git = "https://github.com/nedlane/m1-workspace.git", tag = "v0.13.0" }
 m1-can = { git = "https://github.com/nedlane/m1-can.git", tag = "v0.2.4" }
 # MIT, GPL-3.0-compatible, pure-std clean-room `.ld`/`.ldx` file-format
 # reader+writer. Optional: only compiled in under the `ld` feature. We use its

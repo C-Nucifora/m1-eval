@@ -36,7 +36,9 @@ backwards. On the mini project's first tick, the result is 5.
 
 Each event records the zero-based base `tick`, `phase` (`startup` or
 `periodic`), script basename in `script` and a UTF-8 byte range
-`[offset, end)` in the original script. Startup precedes periodic tick zero.
+`[offset, end)` in the decoded script. Use `m1_workspace::decode` on the
+source bytes before looking up a range. It removes a leading UTF-8 byte-order
+mark and decodes Windows-1252 exports. Startup precedes periodic tick zero.
 Repeated calls and expanded statements can have several events at one
 location. A skipped statement has no event. A held value may point to a
 writer on an earlier tick. An externally seeded value has no script writer.

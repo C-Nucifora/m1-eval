@@ -418,6 +418,7 @@ dependencies = [
  "m1-can",
  "m1-core",
  "m1-typecheck",
+ "m1-workspace",
  "motec-i2",
  "roxmltree",
  "serde",
