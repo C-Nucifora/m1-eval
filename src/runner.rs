@@ -804,6 +804,7 @@ fn tick_loop(
         hold_trace_channels(&env, &mut trace);
     }
 
+    can.finish(scenario.duration_s, &mut trace);
     Ok(trace)
 }
 
@@ -1628,6 +1629,7 @@ pub(crate) fn run_counterfactual_inner(
         hold_trace_channels(&env, &mut trace);
     }
 
+    can.finish(duration_s, &mut trace);
     Ok(trace)
 }
 

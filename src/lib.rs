@@ -44,7 +44,7 @@ pub use ident::{Target, classify};
 
 pub mod trace;
 pub use trace::{
-    CanEvent, CanTransferDirection, ScheduleExecution, ScheduleInputProvenance,
+    CanBufferStats, CanEvent, CanTransferDirection, ScheduleExecution, ScheduleInputProvenance,
     ScheduleInputSource, SerialDirection, SerialEvent, Trace,
 };
 

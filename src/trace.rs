@@ -75,6 +75,8 @@ pub struct Trace {
     /// Ordered frames received or transmitted through the deterministic virtual
     /// CAN adapter. Repeated transfers are retained for TX inspection.
     pub can: Vec<CanEvent>,
+    /// Final pressure counters for every opened buffered CAN receiver.
+    pub can_buffers: Vec<CanBufferStats>,
     /// The whole-project plan used for this run. Function and cone runs have no
     /// global schedule plan.
     pub schedule_plan: Option<SchedulePlan>,
@@ -201,6 +203,21 @@ impl CanTransferDirection {
             CanTransferDirection::Tx => "tx",
         }
     }
+}
+
+/// Queue counters for an individual buffered CAN receive handle. All frames
+/// arriving before the end of the run count, even if never polled.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct CanBufferStats {
+    pub handle: u32,
+    pub bus: i32,
+    pub capacity: usize,
+    pub peak_depth: usize,
+    pub depth: usize,
+    pub received: usize,
+    pub consumed: usize,
+    pub dropped: usize,
+    pub first_overflow_s: Option<f64>,
 }
 
 /// One ordered virtual CAN frame event.
@@ -502,6 +519,8 @@ impl Trace {
                 out.push_str(&serde_json::to_string(events).expect("debug event JSON"));
                 out.push('}');
             }
+            out.push_str(r#","can_buffers":"#);
+            out.push_str(&serde_json::to_string(&self.can_buffers).expect("CAN pressure JSON"));
             out.push_str(r#","trace_version":2,"input_diagnostics":"#);
             out.push_str(&serde_json::to_string(&self.input_diagnostics).expect("string fields"));
             out.push_str(r#","channel_sources":{"#);

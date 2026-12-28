@@ -141,6 +141,21 @@ pub(crate) fn dispatch_with_runtime(
                 .is_empty()
             {
                 validate_arity(&library_object, object, method, args.len())?;
+                if library_object == "CanComms"
+                    && matches!(
+                        method,
+                        "RxOpenStandardBuffered" | "RxOpenExtendedBuffered" | "RxFindMessage"
+                    )
+                {
+                    let full = crate::virtual_can::expand_buffered_open(method, args);
+                    let checked = full.as_ref().map_or(args, |values| values.as_slice());
+                    validate_catalogued_argument_families(
+                        &library_object,
+                        method,
+                        object,
+                        checked,
+                    )?;
+                }
             }
             io_stub::call_with_runtime(&library_object, object, method, args, site, ctx, runtime)
         }
@@ -473,7 +488,11 @@ fn validate_arity(
         // The registry lists no such method on this object.
         return Err(unsupported(source_object, method));
     }
-    let accepted: Vec<usize> = overloads.iter().map(|o| o.params.len()).collect();
+    let mut accepted: Vec<usize> = overloads.iter().map(|o| o.params.len()).collect();
+    if library_object == "CanComms" && method == "RxOpenStandardBuffered" && !accepted.contains(&2)
+    {
+        accepted.insert(0, 2);
+    }
     if accepted.contains(&argc) {
         Ok(())
     } else {

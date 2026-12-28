@@ -6,6 +6,9 @@
 //! initialization, stable nonzero handles, independent receive cursors, frame
 //! buffers, and ordered transfers. No host clock or filesystem access occurs.
 
+mod buffer;
+use buffer::ReceiveBuffer;
+
 use crate::env::CallSite;
 use crate::error::EvalError;
 use crate::expr::coerce_for_scalar_kind;
@@ -33,9 +36,12 @@ pub(crate) const LIBRARY_METHODS: &[&str] = &[
     "GetTicks",
     "GetUnsignedInteger",
     "Init",
+    "RxFindMessage",
     "RxMessage",
     "RxOpenExtended",
+    "RxOpenExtendedBuffered",
     "RxOpenStandard",
+    "RxOpenStandardBuffered",
     "SetBit",
     "SetFixed7DP",
     "SetFloat",
@@ -94,6 +100,20 @@ pub(crate) const SIGNAL_SET_METHODS: &[&str] = &[
     "SetScaled",
     "SetUnsignedInteger",
 ];
+
+/// The standard two-argument constructor receives all 11-bit identifiers.
+/// The pinned catalogue only lists the equivalent explicit mask form.
+pub(crate) fn expand_buffered_open(method: &str, args: &[Value]) -> Option<[Value; 4]> {
+    match (method, args) {
+        ("RxOpenStandardBuffered", [bus, endian]) => Some([
+            bus.clone(),
+            Value::m1_unsigned(0),
+            Value::m1_unsigned(0x7ff),
+            endian.clone(),
+        ]),
+        _ => None,
+    }
+}
 
 pub(crate) fn is_library_method(method: &str) -> bool {
     LIBRARY_METHODS.contains(&method)
@@ -264,6 +284,19 @@ struct RxConfig {
     big_endian: bool,
 }
 
+impl RxConfig {
+    fn accepts(&self, frame: &Injection) -> bool {
+        let compare = !self.mask
+            & match self.format {
+                CanFrameFormat::Standard => 0x7FF,
+                CanFrameFormat::Extended => 0x1FFF_FFFF,
+            };
+        frame.bus == self.bus
+            && frame.format == self.format
+            && (frame.frame_id & compare) == (self.match_id & compare)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ReceivedFrame {
     frame_id: u32,
@@ -274,6 +307,7 @@ struct ReceivedFrame {
 #[derive(Debug, Clone)]
 struct ReceiverState {
     config: RxConfig,
+    buffer: Option<Box<ReceiveBuffer>>,
     cursor: usize,
     current: Option<ReceivedFrame>,
 }
@@ -483,6 +517,23 @@ impl VirtualCan {
         self
     }
 
+    /// Account for unpolled traffic too. The scenario interval is half-open.
+    pub(crate) fn finish(&mut self, duration_s: f64, trace: &mut crate::Trace) {
+        for state in self.handles.values_mut() {
+            if let HandleState::Receive(state) = state
+                && let Some(buffer) = state.buffer.as_deref_mut()
+            {
+                buffer.fill(
+                    &self.injections,
+                    &mut state.cursor,
+                    &state.config,
+                    duration_s.next_down(),
+                );
+                trace.can_buffers.push(buffer.stats.clone());
+            }
+        }
+    }
+
     pub(crate) fn empty() -> Self {
         VirtualCan::new(
             &CanRuntimeModel {
@@ -529,10 +580,14 @@ impl VirtualCan {
         object: &str,
         call: &HardwareCall,
     ) -> Result<HardwareCall, EvalError> {
+        let expanded = expand_buffered_open(&call.method, &call.arguments);
+        let args = expanded
+            .as_ref()
+            .map_or(call.arguments.as_slice(), |args| args.as_slice());
         let overloads = intrinsics::get().library_overloads(object, &call.method);
         let Some(overload) = overloads
             .iter()
-            .find(|overload| overload.params.len() == call.arguments.len())
+            .find(|overload| overload.params.len() == args.len())
         else {
             let mut accepted: Vec<_> = overloads
                 .iter()
@@ -549,13 +604,12 @@ impl VirtualCan {
                         .map(usize::to_string)
                         .collect::<Vec<_>>()
                         .join(" or "),
-                    call.arguments.len()
+                    args.len()
                 ),
             ));
         };
         let mut normalized = call.clone();
-        normalized.arguments = call
-            .arguments
+        normalized.arguments = args
             .iter()
             .zip(&overload.params)
             .enumerate()
@@ -679,8 +733,11 @@ impl VirtualCan {
                 self.initialize_bus(&call.method, bus, Some(kbaud))?;
                 CanReply::value(Value::Bool(true))
             }
-            "RxOpenStandard" | "RxOpenExtended" => {
-                let format = if call.method == "RxOpenStandard" {
+            "RxOpenStandard"
+            | "RxOpenExtended"
+            | "RxOpenStandardBuffered"
+            | "RxOpenExtendedBuffered" => {
+                let format = if call.method.starts_with("RxOpenStandard") {
                     CanFrameFormat::Standard
                 } else {
                     CanFrameFormat::Extended
@@ -695,7 +752,7 @@ impl VirtualCan {
                 let handle = self.open_receive(call, config)?;
                 CanReply::value(Value::m1_unsigned(handle))
             }
-            "RxMessage" => self.raw_receive(call)?,
+            "RxMessage" | "RxFindMessage" => self.raw_receive(call)?,
             "TxOpen" => {
                 let big_endian = bool_arg(call, 0)?;
                 let handle = self.open_transmit(call, big_endian)?;
@@ -1427,8 +1484,17 @@ impl VirtualCan {
         self.handles.insert(
             handle,
             HandleState::Receive(ReceiverState {
+                buffer: call
+                    .method
+                    .ends_with("Buffered")
+                    .then(|| Box::new(ReceiveBuffer::new(handle, config.bus))),
+                cursor: if call.method.ends_with("Buffered") {
+                    self.injections
+                        .partition_point(|frame| frame.time_s < call.time.elapsed_s)
+                } else {
+                    0
+                },
                 config,
-                cursor: 0,
                 current: None,
             }),
         );
@@ -1544,22 +1610,34 @@ impl VirtualCan {
             }
         };
         self.require_bus(call, config.bus)?;
-        let cursor = match self.handle(call, handle)? {
-            HandleState::Receive(state) => state.cursor,
-            _ => unreachable!(),
+        let Some(HandleState::Receive(state)) = self.handles.get_mut(&handle) else {
+            unreachable!()
         };
-        let Some((cursor, injection)) =
-            next_injection(&self.injections, cursor, call.time.elapsed_s, &config)
-                .map(|(cursor, injection)| (cursor, injection.clone()))
-        else {
+        let injection = if let Some(buffer) = state.buffer.as_deref_mut() {
+            buffer.fill(
+                &self.injections,
+                &mut state.cursor,
+                &config,
+                call.time.elapsed_s,
+            );
+            buffer.take(call, &config)?
+        } else if call.method == "RxFindMessage" {
+            return Err(can_call_error(
+                call,
+                format!("handle {handle} is not a buffered receive handle"),
+            ));
+        } else {
+            next_injection(&self.injections, state.cursor, call.time.elapsed_s, &config).map(
+                |(cursor, frame)| {
+                    state.cursor = cursor;
+                    frame.clone()
+                },
+            )
+        };
+        let Some(injection) = injection else {
             return Ok(CanReply::external(Value::Bool(false)));
         };
         let base_tick = arrival_base_tick(injection.time_s, self.base_rate_hz, call)?;
-        let state = match self.handle_mut(call, handle)? {
-            HandleState::Receive(state) => state,
-            _ => unreachable!(),
-        };
-        state.cursor = cursor;
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
@@ -1846,6 +1924,7 @@ impl VirtualCan {
             .dbc_rx
             .entry(message.clone())
             .or_insert_with(|| ReceiverState {
+                buffer: None,
                 config: config.clone(),
                 cursor: 0,
                 current: None,
@@ -2148,15 +2227,7 @@ fn next_injection<'a>(
             break;
         }
         next_cursor += 1;
-        let comparable_mask = !config.mask
-            & match config.format {
-                CanFrameFormat::Standard => 0x7FF,
-                CanFrameFormat::Extended => 0x1FFF_FFFF,
-            };
-        if frame.bus == config.bus
-            && frame.format == config.format
-            && (frame.frame_id & comparable_mask) == (config.match_id & comparable_mask)
-        {
+        if config.accepts(frame) {
             return Some((next_cursor, frame));
         }
     }
