@@ -2390,7 +2390,7 @@ fn arrival_base_tick(
     base_rate_hz: Option<f64>,
     call: &HardwareCall,
 ) -> Result<u64, EvalError> {
-    let rate = base_rate_hz.unwrap_or_else(|| 1.0 / call.time.base_period_s);
+    let rate = base_rate_hz.unwrap_or(1.0 / call.time.base_period_s);
     if !rate.is_finite() || rate <= 0.0 || u64::MAX as f64 / rate < time_s {
         return Err(can_call_error(
             call,
