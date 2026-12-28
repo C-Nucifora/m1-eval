@@ -6,7 +6,9 @@
 //! initialization, stable nonzero handles, independent receive cursors, frame
 //! buffers, and ordered transfers. No host clock or filesystem access occurs.
 
+mod arbitration;
 mod buffer;
+use arbitration::Arbitration;
 use buffer::ReceiveBuffer;
 
 use crate::env::CallSite;
@@ -400,6 +402,7 @@ enum ProjectArgKind {
 pub(crate) struct VirtualCan {
     model: CanRuntimeModel,
     base_rate_hz: Option<f64>,
+    arbitration: Option<Box<Arbitration>>,
     injections: Vec<Injection>,
     buses: BTreeMap<i32, BusConfig>,
     modules: BTreeMap<String, ModuleDef>,
@@ -490,6 +493,7 @@ impl VirtualCan {
         Ok(VirtualCan {
             model: model.clone(),
             base_rate_hz: None,
+            arbitration: None,
             injections,
             buses: BTreeMap::new(),
             modules,
@@ -517,8 +521,33 @@ impl VirtualCan {
         self
     }
 
+    pub(crate) fn configure_buses(
+        &mut self,
+        config: &[crate::CanBus],
+        duration_s: f64,
+    ) -> Result<(), EvalError> {
+        if !config.is_empty() {
+            self.arbitration = Some(Box::new(Arbitration::new(
+                config,
+                std::mem::take(&mut self.injections),
+                duration_s,
+            )?));
+            self.advance(0.0);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn advance(&mut self, now: f64) {
+        if let Some(arbitration) = self.arbitration.as_deref_mut() {
+            arbitration.advance(now, &mut self.injections);
+        }
+    }
+
     /// Account for unpolled traffic too. The scenario interval is half-open.
     pub(crate) fn finish(&mut self, duration_s: f64, trace: &mut crate::Trace) {
+        if let Some(arbitration) = self.arbitration.take() {
+            trace.can_wire = arbitration.finish(&mut self.injections);
+        }
         for state in self.handles.values_mut() {
             if let HandleState::Receive(state) = state
                 && let Some(buffer) = state.buffer.as_deref_mut()
@@ -554,6 +583,16 @@ impl VirtualCan {
         &mut self,
         call: &HardwareCall,
     ) -> Result<Option<CanReply>, EvalError> {
+        let reply = self.dispatch_call(call)?;
+        if let Some(arbitration) = self.arbitration.as_deref_mut()
+            && let Some(event) = reply.as_ref().and_then(|reply| reply.event.as_ref())
+        {
+            arbitration.submit(event);
+        }
+        Ok(reply)
+    }
+
+    fn dispatch_call(&mut self, call: &HardwareCall) -> Result<Option<CanReply>, EvalError> {
         match call.receiver.name() {
             "CanComms" => {
                 if !is_library_method(&call.method) {
@@ -1428,6 +1467,20 @@ impl VirtualCan {
         bus: i32,
         kbaud: Option<i32>,
     ) -> Result<(), EvalError> {
+        if let Some(rate) = self
+            .arbitration
+            .as_ref()
+            .and_then(|model| model.bitrate(bus))
+            && let Some(requested) = kbaud
+            && i64::from(requested) * 1000 != i64::from(rate)
+        {
+            return Err(can_method_error(
+                method,
+                format!(
+                    "bus {bus} simulation bitrate_bps is {rate}, but script requested {requested} kbaud"
+                ),
+            ));
+        }
         match (self.buses.get_mut(&bus), kbaud) {
             (Some(existing), Some(requested)) if existing.kbaud == Some(requested) => {}
             (Some(existing), Some(requested)) if existing.kbaud.is_none() => {

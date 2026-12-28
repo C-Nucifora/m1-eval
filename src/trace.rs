@@ -77,6 +77,8 @@ pub struct Trace {
     pub can: Vec<CanEvent>,
     /// Final pressure counters for every opened buffered CAN receiver.
     pub can_buffers: Vec<CanBufferStats>,
+    /// Scheduled wire traffic on buses with explicit arbitration settings.
+    pub can_wire: Vec<CanWireFrame>,
     /// The whole-project plan used for this run. Function and cone runs have no
     /// global schedule plan.
     pub schedule_plan: Option<SchedulePlan>,
@@ -188,7 +190,8 @@ pub struct ScheduleExecution {
 }
 
 /// Direction of one observable virtual CAN transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CanTransferDirection {
     /// A scenario-controlled frame was consumed by a receive object.
     Rx,
@@ -203,6 +206,23 @@ impl CanTransferDirection {
             CanTransferDirection::Tx => "tx",
         }
     }
+}
+
+/// One modeled wire transfer. Times are in seconds. Queued requests include
+/// a projected finish time even if the run ends before transmission.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct CanWireFrame {
+    pub direction: CanTransferDirection,
+    pub bus: i32,
+    pub id: u32,
+    pub format: &'static str,
+    pub bytes: Vec<u8>,
+    pub requested_s: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub queued_s: f64,
+    pub bits: u32,
+    pub completed: bool,
 }
 
 /// Queue counters for an individual buffered CAN receive handle. All frames
@@ -519,6 +539,8 @@ impl Trace {
                 out.push_str(&serde_json::to_string(events).expect("debug event JSON"));
                 out.push('}');
             }
+            out.push_str(r#","can_wire":"#);
+            out.push_str(&serde_json::to_string(&self.can_wire).expect("CAN wire JSON"));
             out.push_str(r#","can_buffers":"#);
             out.push_str(&serde_json::to_string(&self.can_buffers).expect("CAN pressure JSON"));
             out.push_str(r#","trace_version":2,"input_diagnostics":"#);

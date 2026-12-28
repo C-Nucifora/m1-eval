@@ -2,8 +2,8 @@
 
 Virtual CAN is a deterministic, run-owned classic-CAN model for supported
 `CanComms.*`, `J1939.*`, and loaded M1 DBC objects. It does not open a host CAN
-device, model arbitration, reproduce ECU electrical timing, or send live
-traffic.
+device, reproduce ECU electrical timing or send live traffic. Arbitration
+and wire delay are optional per bus.
 
 ## Scenario input
 
@@ -32,6 +32,54 @@ an off-grid arrival rounds up. `GetTicks` reports that arrival tick, not the lat
 polling tick. The comparison uses the same `tick / base_rate_hz` clock
 as dispatch. At 100 Hz a frame at 0.3 seconds is visible on tick 30, while
 one at 0.30000000000000004 seconds first appears on tick 31.
+
+## Arbitration and wire time
+
+By default a script observes traffic at the declared arrival time. Enable
+contention for one bus with a scenario table. Other buses keep their original
+timing. A script's `CanComms.Init` bit rate must match the configured rate.
+
+```toml
+[[simulation.buses]]
+bus = 0
+bitrate_bps = 500000
+```
+
+Run this self-contained example from the repository root.
+
+```sh
+m1-eval --project tests/fixtures/can-bench/Project.m1prj \
+    --scenario tests/fixtures/can-bench/scenario.toml \
+    --strict-inputs --trace-format aligned
+```
+
+The script requests ID 0x080 while the scenario requests 0x2F0 and 0x123.
+Each frame carries eight bytes. At 500 kbit/s they finish in priority order
+at 270, 540 and 810 microseconds. The 1 kHz receiver sees two frames on the
+next tick and consumes one per tick.
+
+The model arbitrates pending frames at each bus idle instant. The lowest
+11-bit prefix wins. A standard data frame wins a tie against an extended
+frame. Remaining extended identifier bits decide between extended frames.
+Equal identifiers keep request order, with scenario requests first at the
+same instant. A new arrival cannot interrupt a frame in progress. Traffic
+requested by different scripts at the same tick competes together.
+
+For a conservative timing estimate, the model counts 34 standard or 54
+extended bits plus eight per byte in the stuffed region. For `n` bits it
+adds `floor((n - 1) / 4)` stuffing bits and 13 further bits for delimiters,
+ACK, EOF and intermission. This represents worst-case occupancy, including
+the gap before another transmission. It does not compute actual stuffing,
+collisions of identical IDs with different data, retransmission, error
+frames, physical timing or CAN FD.
+
+In aligned JSON the `can` array continues to report script requests and
+consumption. `can_wire` lists scheduled frames in wire order with
+`requested_s`, `start_s`, `end_s`, `queued_s`, `bits` and `completed`,
+alongside direction, bus, identifier, format and bytes. Pending requests
+have projected times with `completed = false`. Only a frame delivered before
+the end of the run can enter a receive queue. A transmission does not loop
+back into a receiver unless the scenario supplies a separate RX frame.
 
 ## Lifecycle and state ownership
 

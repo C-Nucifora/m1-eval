@@ -292,24 +292,63 @@ pub struct CanRx {
     pub bytes: Vec<u8>,
 }
 
-impl Scenario {
-    /// Parse a scenario from a TOML document.
-    pub fn from_toml_str(s: &str) -> Result<Scenario, EvalError> {
+/// A complete scenario file, including optional virtual hardware. The
+/// separate document keeps existing programmatic Scenario literals compatible.
+#[derive(Debug, Clone)]
+pub struct ScenarioFile {
+    pub scenario: Scenario,
+    pub simulation: crate::Simulation,
+}
+
+impl ScenarioFile {
+    /// Parse a complete TOML scenario and retain virtual hardware settings.
+    pub fn from_toml_str(s: &str) -> Result<Self, EvalError> {
         let raw: RawScenario = toml::from_str(s).map_err(|e| EvalError::UnsupportedConstruct {
             kind: format!("scenario TOML parse error: {e}"),
             at: 0,
         })?;
-        raw.into_scenario()
+        Self::from_raw(raw)
     }
 
-    /// Parse a scenario from a JSON document (the same shape as the TOML).
-    pub fn from_json_str(s: &str) -> Result<Scenario, EvalError> {
+    /// Parse a complete JSON scenario and retain virtual hardware settings.
+    pub fn from_json_str(s: &str) -> Result<Self, EvalError> {
         let raw: RawScenario =
             serde_json::from_str(s).map_err(|e| EvalError::UnsupportedConstruct {
                 kind: format!("scenario JSON parse error: {e}"),
                 at: 0,
             })?;
-        raw.into_scenario()
+        Self::from_raw(raw)
+    }
+
+    fn from_raw(mut raw: RawScenario) -> Result<Self, EvalError> {
+        let simulation = std::mem::take(&mut raw.simulation);
+        Ok(Self {
+            simulation,
+            scenario: raw.into_scenario()?,
+        })
+    }
+
+    fn plain(self) -> Result<Scenario, EvalError> {
+        if self.simulation != crate::Simulation::default() {
+            return Err(EvalError::TypeError {
+                detail:
+                    "use ScenarioFile and RunOptions.simulation to retain virtual hardware settings"
+                        .into(),
+            });
+        }
+        Ok(self.scenario)
+    }
+}
+
+impl Scenario {
+    /// Parse a plain TOML scenario. Use [`ScenarioFile`] for virtual hardware.
+    pub fn from_toml_str(s: &str) -> Result<Scenario, EvalError> {
+        ScenarioFile::from_toml_str(s)?.plain()
+    }
+
+    /// Parse a plain JSON scenario. Use [`ScenarioFile`] for virtual hardware.
+    pub fn from_json_str(s: &str) -> Result<Scenario, EvalError> {
+        ScenarioFile::from_json_str(s)?.plain()
     }
 
     /// Fill `Series` inputs from a CSV time-series sidecar. The CSV's first column
@@ -562,6 +601,8 @@ pub(crate) fn split_csv_row(line: &str) -> Vec<String> {
 /// and parse-time looseness (e.g. a `mode` string, an untyped `const`).
 #[derive(Debug, Deserialize)]
 struct RawScenario {
+    #[serde(default)]
+    simulation: crate::Simulation,
     mode: String,
     /// The target: a function name (function mode) or channel (cone mode).
     /// Optional on the wire: `whole-project` mode carries no single target, and

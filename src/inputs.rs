@@ -14,6 +14,8 @@ pub struct RunOptions {
     pub strict_inputs: bool,
     /// Record per-expression values, branches and data dependencies.
     pub debug_trace: bool,
+    /// Run-local models parsed from the scenario's optional simulation table.
+    pub simulation: crate::Simulation,
     /// Last layer of explicit input replacements. Targets must always resolve.
     pub set_inputs: Vec<InputSeries>,
 }

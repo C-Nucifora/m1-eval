@@ -26,7 +26,7 @@
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use m1_eval::{
     ConformanceOptions, Engine, EvalError, ExecutionCoverage, InputSeries, RunMode, RunOptions,
-    Scenario, run_conformance_suite,
+    Scenario, ScenarioFile, run_conformance_suite,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -239,16 +239,16 @@ fn format_for(out: &Path) -> OutFormat {
 /// Read and parse a scenario file, picking the parser by extension (`.json` →
 /// JSON, otherwise TOML). Returns a usage-style message string on read failure so
 /// `main` can decide the exit code.
-fn load_scenario(path: &Path) -> Result<Scenario, String> {
+fn load_scenario(path: &Path) -> Result<ScenarioFile, String> {
     let body = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_json = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
     let parsed = if is_json {
-        Scenario::from_json_str(&body)
+        ScenarioFile::from_json_str(&body)
     } else {
-        Scenario::from_toml_str(&body)
+        ScenarioFile::from_toml_str(&body)
     };
     parsed.map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -495,11 +495,12 @@ fn main() {
             eprintln!("m1-eval: --set-input: {err}");
             process::exit(2);
         });
-    engine.set_run_options(RunOptions {
+    let mut options = RunOptions {
         strict_inputs: args.strict_inputs,
         debug_trace: args.debug_trace,
         set_inputs,
-    });
+        ..Default::default()
+    };
     let aligned = args.debug_trace || args.trace_format == Some(TraceFormat::Aligned);
 
     // Coverage report (static analysis), if requested.
@@ -510,6 +511,7 @@ fn main() {
     // Counterfactual replay (--log): hold the log as ground truth, apply the
     // overrides, recompute only the downstream cone, and emit the trace (+ diff).
     if let Some(log_path) = &args.log {
+        engine.set_run_options(options);
         if let Err(e) = engine.load_log(log_path) {
             eprintln!("m1-eval: {}: {e}", log_path.display());
             process::exit(1);
@@ -537,13 +539,16 @@ fn main() {
 
     // Evaluate the scenario, if given.
     if let Some(scenario_path) = args.scenario {
-        let mut scenario = match load_scenario(&scenario_path) {
+        let file = match load_scenario(&scenario_path) {
             Ok(s) => s,
             Err(msg) => {
                 eprintln!("m1-eval: {msg}");
                 process::exit(1);
             }
         };
+        options.simulation = file.simulation;
+        engine.set_run_options(options);
+        let mut scenario = file.scenario;
         apply_mode_override(
             &mut scenario,
             args.function,

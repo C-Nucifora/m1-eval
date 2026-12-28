@@ -516,6 +516,8 @@ fn tick_loop(
     let mut can =
         crate::virtual_can::VirtualCan::new(&loaded.can, &scenario.can)?.on_grid(base_rate_hz);
 
+    can.configure_buses(&options.simulation.buses, scenario.duration_s)?;
+
     // Unseeded-channel defaulting is the scenario's EXPLICIT opt-in
     // (`allow_default_inputs = true`, whole-project mode only): an unseeded
     // channel read then falls back to its type-correct startup default, and
@@ -660,6 +662,7 @@ fn tick_loop(
 
     for i in 0..ticks {
         let t = i as f64 / base_rate_hz;
+        can.advance(t);
 
         // 1. Seed inputs (resampled at t), then layer overrides on top. A
         //    numeric value seeded into an enum-typed channel is coerced to the
@@ -1342,6 +1345,11 @@ pub(crate) fn run_counterfactual_inner(
     mut coverage: Option<&mut Tracker>,
     options: &RunOptions,
 ) -> Result<Trace, EvalError> {
+    if options.simulation != crate::Simulation::default() || !options.set_inputs.is_empty() {
+        return Err(EvalError::TypeError {
+            detail: "counterfactual replay takes log overrides, not scenario simulation settings or input replacements".into(),
+        });
+    }
     if !cfg.base_rate_hz.is_finite() || cfg.base_rate_hz <= 0.0 {
         return Err(EvalError::UnsupportedConstruct {
             kind: format!(

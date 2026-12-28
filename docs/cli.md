@@ -180,6 +180,12 @@ DBC layouts, and route ownership.
 Identifiers may contain spaces (e.g. `Cooling Fan.Output`); channel names are
 used verbatim and never split on whitespace, only on `.` for path segments.
 
+Optional `[[simulation.buses]]` entries enable [CAN arbitration](virtual-can.md#arbitration-and-wire-time).
+Library users parse a complete file with `ScenarioFile::from_toml_str` or
+`ScenarioFile::from_json_str`, set `RunOptions.simulation` from the file and
+pass its `scenario` to `Engine::run`. Plain `Scenario` parsing rejects a file
+with simulation settings so a caller cannot silently discard them.
+
 ### Validate inputs and try a new value
 
 A misspelt parameter can leave a script using its calibrated or default
