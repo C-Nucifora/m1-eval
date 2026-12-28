@@ -513,6 +513,7 @@ fn tick_loop(
     // A virtual serial adapter is run-local state. Repeating the same scenario
     // starts with fresh ports, handles, cursors, and buffers.
     let mut serial = crate::virtual_serial::VirtualSerial::new(&scenario.serial)?;
+    serial.configure_devices(&options.simulation.serial_devices)?;
     let mut can =
         crate::virtual_can::VirtualCan::new(&loaded.can, &scenario.can)?.on_grid(base_rate_hz);
 
@@ -581,6 +582,14 @@ fn tick_loop(
         true,
     )?;
     overrides.extend(replacements);
+    let mut signals = crate::simulation::Signals::new(
+        &options.simulation,
+        &scope,
+        diagnostics,
+        &inputs,
+        &initial_state,
+        1.0 / base_rate_hz,
+    )?;
 
     // Initial state is a one-time seed. It is present for On-Startup code and
     // the first periodic tick, but unlike a scenario input it is not written
@@ -608,6 +617,7 @@ fn tick_loop(
             let value = crate::expr::coerce_for_channel(path, series.sample(0.0), &loaded.project)?;
             env.set(path.clone(), value);
         }
+        signals.seed(&mut env, 0, 0.0, None)?;
         for (path, series) in &overrides {
             let value = crate::expr::coerce_for_channel(path, series.sample(0.0), &loaded.project)?;
             env.set(path.clone(), value);
@@ -676,6 +686,7 @@ fn tick_loop(
             let value = crate::expr::coerce_for_channel(path, series.sample(t), &loaded.project)?;
             env.set(path.clone(), value);
         }
+        signals.seed(&mut env, i, t, Some(&mut trace))?;
         for (path, series) in &overrides {
             if let Some(debug) = trace.debug.as_deref_mut() {
                 debug.reseed(path);
@@ -725,6 +736,7 @@ fn tick_loop(
                         overrides: &overrides,
                         initial_state: &initial_state,
                         startup_written: &startup_written,
+                        signals: &signals,
                     },
                 )
             });
@@ -769,6 +781,13 @@ fn tick_loop(
                 });
             }
         }
+
+        // Every actuator samples the same end-of-tick environment. Its
+        // response is first observable by the next base tick.
+        if i + 1 < ticks {
+            signals.advance(&env)?;
+        }
+        signals.record_feedback(&env, &mut trace);
 
         // 4. Preserve value provenance before filling scheduled zero-order holds.
         //    A statically known assignment may be conditional and may not have run
@@ -849,7 +868,8 @@ fn schedule_input_provenance(
                 .inputs
                 .iter()
                 .chain(ctx.overrides.iter())
-                .any(|(path, _)| path == channel);
+                .any(|(path, _)| path == channel)
+                || ctx.signals.is_feedback(channel);
             let (source, external) = if ctx.trace.has_channel_value_at_current_tick(channel) {
                 let tick = tick.expect("an open tick has a current channel value");
                 (
@@ -906,6 +926,7 @@ struct ScheduleProvenanceCtx<'a> {
     overrides: &'a [(String, &'a InputSeries)],
     initial_state: &'a [(String, &'a InitialValue)],
     startup_written: &'a BTreeSet<String>,
+    signals: &'a crate::simulation::Signals<'a>,
 }
 
 /// The On-Startup functions to run once before the periodic loop, in

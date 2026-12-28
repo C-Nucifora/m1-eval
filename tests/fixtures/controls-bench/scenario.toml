@@ -1,0 +1,27 @@
+# A synthetic measurement of actuator position and serial device status.
+mode = "whole-project"
+duration_s = 0.04
+base_rate_hz = 100.0
+
+[[inputs]]
+channel = "Root.Bench.Demand"
+const = 10.0
+
+[[simulation.actuators]]
+command = "Root.Bench.Command"
+feedback = "Root.Bench.Position"
+initial = 0.0
+time_constant_s = 0.01
+
+[[simulation.sensors]]
+channel = "Root.Bench.Position"
+seed = 7
+noise_amplitude = 0.2
+drift_per_s = 0.1
+bias = -0.02
+
+[[simulation.serial_devices]]
+port = 0
+request = [0x31]
+response = [0x5A]
+delay_s = 0.01

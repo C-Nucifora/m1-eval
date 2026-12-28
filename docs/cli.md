@@ -180,7 +180,9 @@ DBC layouts, and route ownership.
 Identifiers may contain spaces (e.g. `Cooling Fan.Output`); channel names are
 used verbatim and never split on whitespace, only on `.` for path segments.
 
-Optional `[[simulation.buses]]` entries enable [CAN arbitration](virtual-can.md#arbitration-and-wire-time).
+The optional `simulation` table configures [sensors and actuators](simulation.md),
+[serial devices](virtual-serial.md#request-and-reply-devices) and
+[CAN arbitration](virtual-can.md#arbitration-and-wire-time).
 Library users parse a complete file with `ScenarioFile::from_toml_str` or
 `ScenarioFile::from_json_str`, set `RunOptions.simulation` from the file and
 pass its `scenario` to `Engine::run`. Plain `Scenario` parsing rejects a file
@@ -200,8 +202,9 @@ m1-eval --project Project.m1prj --scenario run.toml --strict-inputs \
     --trace-format aligned --out trace.json
 ```
 
-The engine applies initial state once, then seeds inputs, scenario overrides
-and command-line replacements in that order before script execution.
+The engine applies initial state once, then seeds inputs, simulated feedback,
+sensor models, scenario overrides and command-line replacements in that order
+before script execution.
 Each layer may target a channel from an earlier layer. In strict mode,
 two names for the same channel in one layer are an error. Command-line
 replacements always require unique, resolved targets. The scenario stays

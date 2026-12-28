@@ -23,7 +23,7 @@ pub struct RunOptions {
 /// One input, override or initial value, in source order within its layer.
 #[derive(Clone, Debug, Serialize)]
 pub struct InputBinding {
-    /// `input`, `override`, `initial_state`, `set_input` or `log`.
+    /// Input layer, log column, sensor, actuator command or feedback.
     pub kind: &'static str,
     /// The name used in the input document.
     pub name: String,

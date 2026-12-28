@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!-- Synthetic command, feedback and serial diagnostic loop. -->
+<MoTeCM1BuildSession>
+ <Project Name="ControlsBench" TargetHardware="ecu120">
+  <ComponentStream><List>
+   <Component Classname="BuiltIn.GroupCompound" Name="Root.Events"/>
+   <Component Classname="BuiltIn.EventKernel" Name="Root.Events.On 100Hz"/>
+   <Component Classname="BuiltIn.EventKernel" Name="Root.Events.On Startup"/>
+   <Component Classname="BuiltIn.GroupCompound" Name="Root.Bench"/>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Demand"><Props Type="f32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Command"><Props Type="f32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Position"><Props Type="f32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Initial Position"><Props Type="f32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Observed"><Props Type="f32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Device Byte"><Props Type="s32"/></Component>
+   <Component Classname="BuiltIn.FuncUser" Filename="Bench.Init.m1scr" Name="Root.Bench.Init">
+    <Props SelectedTrigger="Root.Events.On Startup"/>
+   </Component>
+   <Component Classname="BuiltIn.FuncUser" Filename="Bench.Update.m1scr" Name="Root.Bench.Update">
+    <Props SelectedTrigger="Root.Events.On 100Hz"/>
+   </Component>
+  </List></ComponentStream>
+ </Project>
+</MoTeCM1BuildSession>

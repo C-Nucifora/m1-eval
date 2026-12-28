@@ -79,6 +79,8 @@ pub struct Trace {
     pub can_buffers: Vec<CanBufferStats>,
     /// Scheduled wire traffic on buses with explicit arbitration settings.
     pub can_wire: Vec<CanWireFrame>,
+    /// Generated signals before explicit overrides and script assignments.
+    pub signal_samples: Vec<crate::SignalSample>,
     /// The whole-project plan used for this run. Function and cone runs have no
     /// global schedule plan.
     pub schedule_plan: Option<SchedulePlan>,
@@ -539,6 +541,10 @@ impl Trace {
                 out.push_str(&serde_json::to_string(events).expect("debug event JSON"));
                 out.push('}');
             }
+            out.push_str(r#","signal_samples":"#);
+            out.push_str(
+                &serde_json::to_string(&self.signal_samples).expect("simulation signal JSON"),
+            );
             out.push_str(r#","can_wire":"#);
             out.push_str(&serde_json::to_string(&self.can_wire).expect("CAN wire JSON"));
             out.push_str(r#","can_buffers":"#);

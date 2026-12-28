@@ -35,6 +35,31 @@ same virtual port therefore observe the same injected stream independently.
 This fan-out is an explicit evaluator contract requested for repeatable tests;
 it is not a claim about a physical port's destructive read behavior.
 
+## Request and reply devices
+
+To emulate a device, supply an exact transmit payload and its response.
+
+```toml
+[[simulation.serial_devices]]
+port = 0
+request = [0x31]
+response = [0x5A]
+delay_s = 0.01
+```
+
+A virtual `Serial.Transmit` on port 0 with the single byte 0x31 makes
+0x5A available 10 ms later. A delay of zero allows a later receive at the
+same instant. Equal-time replies follow predeclared chunks and keep transmit
+order. Unmatched transmissions are still recorded. A scenario override or
+an external adapter that handles `Transmit` bypasses the virtual device.
+
+Declare one rule per unique (port, request) pair. Delay defaults to zero
+and must be finite and non-negative. The request and response must each be
+nonempty and fit the existing 256-byte serial buffer. The adapter also
+checks accumulated unread bytes when the script receives. Port setup, baud
+support, cursor behavior and byte ordering stay the same. This models byte
+transactions without line timing, framing errors or a host serial connection.
+
 ## Run-mode boundaries
 
 Whole-project mode creates one virtual adapter before the `On Startup` pass and

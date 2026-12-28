@@ -51,7 +51,7 @@ pub use trace::{
 pub use m1_can::{CanDbcSource, CanFrameFormat, CanRuntimeModel, runtime_model_loaded};
 
 mod simulation;
-pub use simulation::{CanBus, Simulation};
+pub use simulation::{Actuator, CanBus, Sensor, SerialDevice, SignalSample, Simulation};
 
 mod virtual_can;
 mod virtual_serial;
