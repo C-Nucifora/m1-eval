@@ -260,3 +260,26 @@ fn replay_validates_deliberate_overrides_and_keeps_unrelated_log_columns() {
         .assert()
         .code(1);
 }
+
+#[test]
+fn programmatic_replacements_need_the_same_timeline_as_wire_inputs() {
+    use m1_eval::{Engine, InputKind, RunOptions, Scenario};
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini/Project.m1prj");
+    let mut engine = Engine::load(&project, None).unwrap();
+    let scenario = Scenario::from_toml_str(MINI).unwrap();
+    let value = Value::m1_float(1.0);
+    for points in [
+        vec![],
+        vec![(f64::NAN, value.clone())],
+        vec![(1.0, value.clone()), (1.0, value.clone())],
+    ] {
+        engine.set_run_options(RunOptions {
+            set_inputs: vec![InputSeries {
+                channel: "Speed".into(),
+                kind: InputKind::Series(points),
+            }],
+            ..Default::default()
+        });
+        assert!(engine.run(&scenario).is_err());
+    }
+}

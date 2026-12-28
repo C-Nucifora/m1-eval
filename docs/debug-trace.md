@@ -49,7 +49,9 @@ The links describe values and control flow the evaluator observed. They do
 not explain the internals of hardware adapters, calibration lookups or log
 override expressions, or prove which input changes would alter an output.
 
-Without `--out`, stdout contains the JSON document. The flag conflicts with
+Without `--out`, stdout contains the JSON document. When debugging, use
+new paths for `--out` and `--diff`. The CLI refuses to overwrite existing
+files and creates owner-only output on Unix. The flag conflicts with
 legacy JSON, CSV, static coverage and conformance. The separate execution
 coverage report is compatible. Library callers enable `RunOptions.debug_trace`
 and read `Trace::debug_events()` or `Trace::to_aligned_json()`.

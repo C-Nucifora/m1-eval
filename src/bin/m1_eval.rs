@@ -358,7 +358,15 @@ fn emit(
         process::exit(1);
     }
     let write = |path: &Path, body: String| {
-        if let Err(error) = fs::write(path, body) {
+        // Debug events expose locals and calibration values beyond the
+        // ordinary channel trace. Keep debug output private and never
+        // replace a scenario, script or existing report by accident.
+        let result = if trace.debug_events().is_some() {
+            write_new(path, &body)
+        } else {
+            fs::write(path, body).map_err(|error| error.to_string())
+        };
+        if let Err(error) = result {
             if let Some((report, _)) = &report {
                 let _ = fs::remove_file(report);
             }

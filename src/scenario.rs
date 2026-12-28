@@ -1126,6 +1126,29 @@ impl RawSerial {
     }
 }
 
+/// Shared validation for parsed documents and direct programmatic replacements.
+pub(crate) fn validate_keyframes<T>(
+    what: &str,
+    name: &str,
+    points: &[(f64, T)],
+) -> Result<(), EvalError> {
+    if points.is_empty() {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("{what} {name:?} has an empty series"),
+            at: 0,
+        });
+    }
+    if points.iter().any(|(time, _)| !time.is_finite())
+        || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
+    {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("{what} {name:?} series times must be finite and strictly increasing"),
+            at: 0,
+        });
+    }
+    Ok(())
+}
+
 /// Validate a raw `const`/`series` pair into an [`InputKind`]: exactly one of
 /// the two must be set, and a series must be non-empty. `what`/`name` label the
 /// entry in the fail-loud message (`input "Root.Demo.Gain"`, `io
@@ -1139,22 +1162,7 @@ fn raw_kind(
     match (constant, series) {
         (Some(c), None) => Ok(InputKind::Const(c.into_value()?)),
         (None, Some(points)) => {
-            if points.is_empty() {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!("{what} {name:?} has an empty series"),
-                    at: 0,
-                });
-            }
-            if points.iter().any(|(time, _)| !time.is_finite())
-                || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
-            {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!(
-                        "{what} {name:?} series times must be finite and strictly increasing"
-                    ),
-                    at: 0,
-                });
-            }
+            validate_keyframes(what, name, &points)?;
             Ok(InputKind::Series(
                 points
                     .into_iter()

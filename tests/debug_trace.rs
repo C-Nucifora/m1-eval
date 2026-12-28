@@ -234,3 +234,35 @@ fn cli_debug_replay_uses_aligned_stdout_with_no_synthetic_source_sites() {
         cmd().args(args).assert().code(2);
     }
 }
+
+#[test]
+fn debugger_output_protects_project_values_and_refuses_existing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scenario = tmp.path().join("scenario.json");
+    let body = r#"{"mode":"function","target":"Demo.Update","base_rate_hz":100.0,"duration_s":0.01,"inputs":[{"channel":"Speed","const":5.0}]}"#;
+    std::fs::write(&scenario, body).unwrap();
+    let run = |path: &Path| {
+        let mut c = Command::cargo_bin("m1-eval").unwrap();
+        c.arg("--project")
+            .arg(fixture("mini").join("Project.m1prj"))
+            .arg("--scenario")
+            .arg(&scenario)
+            .arg("--debug-trace")
+            .arg("--out")
+            .arg(path);
+        c
+    };
+    run(&scenario).assert().code(1);
+    assert_eq!(std::fs::read_to_string(&scenario).unwrap(), body);
+    let trace = tmp.path().join("trace.json");
+    run(&trace).assert().success();
+    run(&trace).assert().code(1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&trace).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+}

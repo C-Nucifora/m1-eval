@@ -574,6 +574,11 @@ fn tick_loop(
         |s| &s.channel,
         options.strict_inputs,
     )?;
+    for replacement in &options.set_inputs {
+        if let crate::InputKind::Series(points) = &replacement.kind {
+            crate::scenario::validate_keyframes("set_input", &replacement.channel, points)?;
+        }
+    }
     let replacements = scope.bind(
         diagnostics,
         "set_input",
