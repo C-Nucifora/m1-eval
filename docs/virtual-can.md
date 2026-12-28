@@ -29,7 +29,9 @@ when `RxMessage(handle)` runs. A DBC RX message instead consumes through
 `Message.Receive()` and exposes that message's current frame to all child signal
 getters. Scenario arrival time is converted to the first observable base tick;
 an off-grid arrival rounds up. `GetTicks` reports that arrival tick, not the later
-polling tick.
+polling tick. The comparison uses the same `tick / base_rate_hz` clock
+as dispatch. At 100 Hz a frame at 0.3 seconds is visible on tick 30, while
+one at 0.30000000000000004 seconds first appears on tick 31.
 
 ## Lifecycle and state ownership
 

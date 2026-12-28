@@ -174,3 +174,54 @@ const = 9.0
             .any(|item| { item.source == HardwareValueSource::VirtualCan && item.method == "Tx" })
     );
 }
+
+#[test]
+fn arrival_ticks_and_dispatch_use_the_same_grid_including_adjacent_floats() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Project.m1prj");
+    std::fs::copy(
+        fixture_dir().parent().unwrap().join("mini/Project.m1prj"),
+        &project,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Demo.Update.m1scr"),
+        r#"
+CanComms.Init(0,500);
+local h = CanComms.RxOpenStandard(0, 0x123, 0u, false);
+if (CanComms.RxMessage(h))
+{
+    Output = CanComms.GetTicks(h);
+}
+"#,
+    )
+    .unwrap();
+    let engine = Engine::load(&project, None).unwrap();
+    for (rate, arrival, expected_tick) in [
+        (100.0, 0.3, 30),
+        (100.0, 0.30000000000000004, 31),
+        (100.0, 0.301, 31),
+        (49.0, 13.0 / 49.0, 13),
+        (49.0, (13.0_f64 / 49.0).next_up(), 14),
+    ] {
+        let scenario = Scenario::from_json_str(&format!(
+            r#"{{
+            "mode":"function","target":"Demo.Update","duration_s":0.35,"base_rate_hz":{rate},
+            "can":{{"rx":[{{"time_s":{arrival},"bus":0,"id":291,"bytes":[1]}}]}}
+        }}"#
+        ))
+        .unwrap();
+        let trace = engine.run(&scenario).unwrap();
+        assert_eq!(trace.can.len(), 1);
+        assert_eq!(trace.can[0].time.base_tick, expected_tick);
+        let sample = trace
+            .channel_sample_at_tick("Root.Demo.Output", expected_tick as usize)
+            .unwrap();
+        assert_eq!(sample.0, &Value::m1_float(expected_tick as f32));
+        assert!(
+            trace
+                .channel_sample_at_tick("Root.Demo.Output", expected_tick as usize - 1)
+                .is_none()
+        );
+    }
+}

@@ -513,7 +513,8 @@ fn tick_loop(
     // A virtual serial adapter is run-local state. Repeating the same scenario
     // starts with fresh ports, handles, cursors, and buffers.
     let mut serial = crate::virtual_serial::VirtualSerial::new(&scenario.serial)?;
-    let mut can = crate::virtual_can::VirtualCan::new(&loaded.can, &scenario.can)?;
+    let mut can =
+        crate::virtual_can::VirtualCan::new(&loaded.can, &scenario.can)?.on_grid(base_rate_hz);
 
     // Unseeded-channel defaulting is the scenario's EXPLICIT opt-in
     // (`allow_default_inputs = true`, whole-project mode only): an unseeded
@@ -1455,7 +1456,8 @@ pub(crate) fn run_counterfactual_inner(
     let mut state = StateStore::new();
     let mut serial = crate::virtual_serial::VirtualSerial::empty();
     let mut can =
-        crate::virtual_can::VirtualCan::new(&loaded.can, &crate::scenario::CanScenario::default())?;
+        crate::virtual_can::VirtualCan::new(&loaded.can, &crate::scenario::CanScenario::default())?
+            .on_grid(base_rate_hz);
     // A counterfactual seeds every logged channel as ground truth, so an unseeded
     // *channel* read still fails loud (like function/cone mode): a cone function
     // reading a channel the log does not carry is a genuine error, not a guess.

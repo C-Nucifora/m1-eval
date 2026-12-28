@@ -365,6 +365,7 @@ enum ProjectArgKind {
 /// Fresh per-run deterministic CAN state.
 pub(crate) struct VirtualCan {
     model: CanRuntimeModel,
+    base_rate_hz: Option<f64>,
     injections: Vec<Injection>,
     buses: BTreeMap<i32, BusConfig>,
     modules: BTreeMap<String, ModuleDef>,
@@ -454,6 +455,7 @@ impl VirtualCan {
 
         Ok(VirtualCan {
             model: model.clone(),
+            base_rate_hz: None,
             injections,
             buses: BTreeMap::new(),
             modules,
@@ -472,6 +474,13 @@ impl VirtualCan {
             j1939_dtcs: BTreeMap::new(),
             next_handle: 1,
         })
+    }
+
+    /// Preserve the exact divisor used by the runner. Inverting a rounded
+    /// base period can move a timestamp to its adjacent floating-point value.
+    pub(crate) fn on_grid(mut self, base_rate_hz: f64) -> Self {
+        self.base_rate_hz = Some(base_rate_hz);
+        self
     }
 
     pub(crate) fn empty() -> Self {
@@ -1247,7 +1256,7 @@ impl VirtualCan {
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick: arrival_base_tick(injection.time_s, self.base_rate_hz, call)?,
         });
         Ok(Some(CanEvent {
             direction: CanTransferDirection::Rx,
@@ -1545,6 +1554,7 @@ impl VirtualCan {
         else {
             return Ok(CanReply::external(Value::Bool(false)));
         };
+        let base_tick = arrival_base_tick(injection.time_s, self.base_rate_hz, call)?;
         let state = match self.handle_mut(call, handle)? {
             HandleState::Receive(state) => state,
             _ => unreachable!(),
@@ -1553,7 +1563,7 @@ impl VirtualCan {
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick,
         });
         Ok(CanReply::event(
             Value::Bool(true),
@@ -1866,7 +1876,7 @@ impl VirtualCan {
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick: arrival_base_tick(injection.time_s, self.base_rate_hz, call)?,
         });
         Ok(CanReply::event(
             Value::Bool(true),
@@ -2248,38 +2258,38 @@ fn require_j1939_registration(
     }
 }
 
-/// Base-grid tick on which a timed scenario frame first exists.
-///
-/// Exact grid points retain their integer tick. Off-grid arrivals round up to
-/// the first tick that can observe them. A small relative tolerance prevents a
-/// mathematically exact grid time represented just above an integer quotient
-/// from being delayed by one tick.
+/// Find the first tick whose actual runner timestamp can see the frame.
+/// Looking up the exact predicate avoids both a fuzzy early delivery and a
+/// one-tick delay when the quotient rounds above a grid boundary.
 fn arrival_base_tick(
     time_s: f64,
-    base_period_s: f64,
+    base_rate_hz: Option<f64>,
     call: &HardwareCall,
 ) -> Result<u64, EvalError> {
-    if !base_period_s.is_finite() || base_period_s <= 0.0 {
+    let rate = base_rate_hz.unwrap_or_else(|| 1.0 / call.time.base_period_s);
+    if !rate.is_finite() || rate <= 0.0 || u64::MAX as f64 / rate < time_s {
         return Err(can_call_error(
             call,
-            format!("base period must be finite and positive, got {base_period_s}"),
+            format!(
+                "scenario arrival time {time_s} cannot be represented as a base-grid tick at {rate} Hz"
+            ),
         ));
     }
-    let quotient = time_s / base_period_s;
-    let nearest = quotient.round();
-    let tolerance = f64::EPSILON * 16.0 * quotient.abs().max(1.0);
-    let first_visible = if (quotient - nearest).abs() <= tolerance {
-        nearest
-    } else {
-        quotient.ceil()
-    };
-    if !(0.0..=u64::MAX as f64).contains(&first_visible) {
-        return Err(can_call_error(
-            call,
-            format!("scenario arrival time {time_s} cannot be represented as a base-grid tick"),
-        ));
+    let mut lo = 0;
+    let mut hi = call.time.base_tick;
+    // Direct adapter calls can supply a wall time between grid instants.
+    if hi as f64 / rate < time_s {
+        hi = u64::MAX;
     }
-    Ok(first_visible as u64)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid as f64 / rate < time_s {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 fn read_raw_bit(
