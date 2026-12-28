@@ -517,3 +517,34 @@ fn configured_private_m1_sim_fixtures_form_an_optional_gate() {
     )
     .expect("configured M1 Sim captures pass conformance");
 }
+
+#[test]
+fn nested_projects_and_git_metadata_do_not_change_the_parent_run_or_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = copy_mini_bundle(&temp);
+    for folder in ["Archive/Package", ".git"] {
+        let nested = root.join(folder);
+        std::fs::create_dir_all(nested.join("Scripts")).unwrap();
+        if folder != ".git" {
+            std::fs::write(nested.join("pRoJeCt.M1PRJ"), "unrelated project").unwrap();
+        }
+        std::fs::write(nested.join("Scripts/Demo.Update.m1scr"), "Output = 99.0;").unwrap();
+        std::fs::write(nested.join("Bad.M1DBC"), "not part of the parent").unwrap();
+    }
+    let body = std::fs::read_to_string(fixture("synthetic-mini.toml"))
+        .unwrap()
+        .replace("root = \"../mini\"", "root = \"project\"");
+    let path = temp.path().join("fixture.toml");
+    std::fs::write(&path, body).unwrap();
+    run_conformance_fixture(&path).expect("loader and manifest must stop at project boundaries");
+
+    let archive = root.join("Archive/Package");
+    std::fs::remove_file(archive.join("pRoJeCt.M1PRJ")).unwrap();
+    std::fs::create_dir(archive.join("Project.m1prj")).unwrap();
+    let err = run_conformance_fixture(&path).unwrap_err();
+    assert!(err.to_string().contains("duplicate script basename"));
+    let err = m1_eval::Engine::load(&root.join("Project.m1prj"), None)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("duplicate script basename"));
+}

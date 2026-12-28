@@ -127,8 +127,8 @@ struct Args {
     #[arg(long)]
     allow_default_inputs: bool,
 
-    /// Reject unknown scenario inputs, overrides and initial values. Log
-    /// replay validates overrides and permits unrelated telemetry columns.
+    /// Reject linked project sources and unknown scenario inputs, overrides
+    /// and initial values. Replay permits unrelated telemetry columns.
     #[arg(long, conflicts_with = "conformance")]
     strict_inputs: bool,
 
@@ -199,21 +199,30 @@ enum OutFormat {
 
 /// Resolve the project path: explicit `--project`, then `$M1_PROJECT`, then the
 /// nearest `Project.m1prj` upward from the cwd. Mirrors `m1-doc`.
-fn resolve_project(arg: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(p) = arg {
-        return Some(p);
+fn resolve_project(arg: Option<PathBuf>) -> std::io::Result<Option<PathBuf>> {
+    if let Some(p) = arg.or_else(|| std::env::var_os("M1_PROJECT").map(PathBuf::from)) {
+        return Ok(Some(p));
     }
-    if let Ok(p) = std::env::var("M1_PROJECT") {
-        return Some(PathBuf::from(p));
-    }
-    let mut dir = std::env::current_dir().ok()?;
+    let mut dir = std::env::current_dir()?;
     loop {
-        let candidate = dir.join("Project.m1prj");
-        if candidate.is_file() {
-            return Some(candidate);
+        let mut candidates = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_name().eq_ignore_ascii_case("Project.m1prj") && entry.path().is_file() {
+                candidates.push(entry.path());
+            }
+        }
+        if candidates.len() > 1 {
+            return Err(std::io::Error::other(format!(
+                "multiple project markers in {}",
+                dir.display()
+            )));
+        }
+        if let Some(project) = candidates.pop() {
+            return Ok(Some(project));
         }
         if !dir.pop() {
-            return None;
+            return Ok(None);
         }
     }
 }
@@ -445,7 +454,10 @@ fn main() {
     }
 
     // Resolve the project; no project at all is a usage error (exit 2).
-    let Some(project_path) = resolve_project(args.project) else {
+    let Some(project_path) = resolve_project(args.project).unwrap_or_else(|error| {
+        eprintln!("m1-eval: project discovery failed: {error}");
+        process::exit(1);
+    }) else {
         eprintln!("m1-eval: no Project.m1prj found (pass --project or set $M1_PROJECT)");
         process::exit(2);
     };
@@ -461,7 +473,12 @@ fn main() {
 
     // Load the engine. A project/calibration that will not load is a fail-loud
     // run error (exit 1).
-    let mut engine = match Engine::load(&project_path, args.config.as_deref()) {
+    let load = if args.strict_inputs {
+        Engine::load_strict
+    } else {
+        Engine::load
+    };
+    let mut engine = match load(&project_path, args.config.as_deref()) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("m1-eval: {}: {e}", project_path.display());

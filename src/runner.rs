@@ -1026,11 +1026,14 @@ fn resolve_function<'a>(loaded: &'a Loaded, name: &str) -> Result<Scheduled<'a>,
     let script = loaded
         .scripts
         .iter()
-        .find(|s| s.name == name)
+        .find(|s| s.name.eq_ignore_ascii_case(name))
         // Then a `<stem>.m1scr` match (so `Demo.Update` finds `Demo.Update.m1scr`).
         .or_else(|| {
             let target = format!("{name}.m1scr");
-            loaded.scripts.iter().find(|s| s.name == target)
+            loaded
+                .scripts
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(&target))
         })
         // Then map a canonical function path back to its backing script via the
         // project's filename association.

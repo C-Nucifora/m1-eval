@@ -100,6 +100,20 @@ pub struct Loaded {
 /// Fails loud: any `m1-typecheck` `LoadError` or `.m1cfg` read/parse error is
 /// mapped onto an [`EvalError`] rather than swallowed.
 pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, EvalError> {
+    load_inner(project_path, cfg_path, false)
+}
+
+pub(crate) fn load_inner(
+    project_path: &Path,
+    cfg_path: Option<&Path>,
+    reject_links: bool,
+) -> Result<Loaded, EvalError> {
+    if reject_links {
+        inspect(project_path, true)?;
+        if let Some(cfg) = cfg_path {
+            inspect(cfg, true)?;
+        }
+    }
     let mut project = Project::load(project_path).map_err(load_err)?;
 
     // Augment the project with the cfg's table/parameter shape if provided. This
@@ -115,7 +129,8 @@ pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, Eval
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let pairs = collect_scripts(project_dir)?;
+    let paths = discover_sources(project_dir, reject_links)?;
+    let pairs = collect_scripts(paths.scripts, &project)?;
 
     // Parse each discovered script exactly once; the CSTs are shared with the
     // return-type inference pass and reused by the evaluator each tick.
@@ -139,7 +154,7 @@ pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, Eval
     // Read every DBC source exactly once, retain its project-relative identity,
     // and build the runtime model from this same Project + ParsedScript
     // snapshot. m1-can performs no filesystem I/O on this path.
-    let can_source_bytes = collect_can_sources(project_dir)?;
+    let can_source_bytes = collect_can_sources(project_dir, paths.dbcs)?;
     let can_sources = can_source_bytes
         .iter()
         .map(|source| CanDbcSource {
@@ -194,10 +209,10 @@ struct LoadedCanSource {
     bytes: Vec<u8>,
 }
 
-fn collect_can_sources(project_dir: &Path) -> Result<Vec<LoadedCanSource>, EvalError> {
-    let mut paths = Vec::new();
-    collect_extension_paths(project_dir, "m1dbc", &mut paths)?;
-    paths.sort();
+fn collect_can_sources(
+    project_dir: &Path,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<LoadedCanSource>, EvalError> {
     paths
         .into_iter()
         .map(|path| {
@@ -232,18 +247,58 @@ fn collect_can_sources(project_dir: &Path) -> Result<Vec<LoadedCanSource>, EvalE
         .collect()
 }
 
-fn collect_extension_paths(
-    dir: &Path,
-    extension: &str,
-    out: &mut Vec<PathBuf>,
-) -> Result<(), EvalError> {
-    collect_extension_paths_rec(dir, extension, out, &mut HashSet::new())
+/// A nested project owns its entire subtree. Check before reading any
+/// sources so discovery order cannot leak scripts or DBCs across packages.
+/// A directory named Project.m1prj is not a project marker.
+pub(crate) fn has_project_marker(entries: &[std::fs::DirEntry]) -> std::io::Result<bool> {
+    for entry in entries {
+        if entry.file_name().eq_ignore_ascii_case("Project.m1prj") && entry.file_type()?.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-fn collect_extension_paths_rec(
+#[derive(Default, Debug)]
+struct SourcePaths {
+    scripts: Vec<PathBuf>,
+    dbcs: Vec<PathBuf>,
+}
+
+fn inspect(path: &Path, reject_links: bool) -> Result<std::fs::Metadata, EvalError> {
+    let metadata = if reject_links {
+        std::fs::symlink_metadata(path)
+    } else {
+        std::fs::metadata(path)
+    }
+    .map_err(|error| EvalError::UnsupportedConstruct {
+        kind: format!("cannot inspect project path {}: {error}", path.display()),
+        at: 0,
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("strict project loading rejects symlink {}", path.display()),
+            at: 0,
+        });
+    }
+    Ok(metadata)
+}
+
+fn discover_sources(dir: &Path, reject_links: bool) -> Result<SourcePaths, EvalError> {
+    if reject_links {
+        inspect(dir, true)?;
+    }
+    let mut paths = SourcePaths::default();
+    collect_source_paths(dir, reject_links, &mut paths, &mut HashSet::new())?;
+    paths.scripts.sort();
+    paths.dbcs.sort();
+    Ok(paths)
+}
+
+fn collect_source_paths(
     dir: &Path,
-    extension: &str,
-    out: &mut Vec<PathBuf>,
+    reject_links: bool,
+    out: &mut SourcePaths,
     ancestors: &mut HashSet<PathBuf>,
 ) -> Result<(), EvalError> {
     let canonical =
@@ -263,36 +318,42 @@ fn collect_extension_paths_rec(
             at: 0,
         });
     }
-    let entries = std::fs::read_dir(dir).map_err(|error| EvalError::UnsupportedConstruct {
-        kind: format!("cannot read project directory {}: {error}", dir.display()),
-        at: 0,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|error| EvalError::UnsupportedConstruct {
+    let entries = std::fs::read_dir(dir)
+        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| EvalError::UnsupportedConstruct {
+            kind: format!("cannot read project directory {}: {error}", dir.display()),
+            at: 0,
+        })?;
+    if ancestors.len() > 1
+        && has_project_marker(&entries).map_err(|error| EvalError::UnsupportedConstruct {
             kind: format!(
-                "cannot enumerate project directory {}: {error}",
+                "cannot inspect project marker in {}: {error}",
                 dir.display()
             ),
             at: 0,
-        })?;
+        })?
+    {
+        ancestors.remove(&canonical);
+        return Ok(());
+    }
+    for entry in entries {
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            continue;
+        }
         let path = entry.path();
-        // Follow linked scripts and source directories just like ordinary files.
-        // Canonical ancestor paths above reject directory cycles without
-        // discarding distinct project-relative names for the same directory.
-        let metadata =
-            std::fs::metadata(&path).map_err(|error| EvalError::UnsupportedConstruct {
-                kind: format!("cannot inspect project path {}: {error}", path.display()),
-                at: 0,
-            })?;
+        // Compatibility loads follow links, with cycle detection above.
+        // Strict runs reject them before traversing or reading the target.
+        let metadata = inspect(&path, reject_links)?;
         if metadata.is_dir() {
-            collect_extension_paths_rec(&path, extension, out, ancestors)?;
+            collect_source_paths(&path, reject_links, out, ancestors)?;
         } else if metadata.is_file()
-            && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+            && let Some(ext) = path.extension()
         {
-            out.push(path);
+            if ext.eq_ignore_ascii_case("m1scr") {
+                out.scripts.push(path);
+            } else if ext.eq_ignore_ascii_case("m1dbc") {
+                out.dbcs.push(path);
+            }
         }
     }
     ancestors.remove(&canonical);
@@ -371,19 +432,34 @@ fn load_err(e: m1_typecheck::project::LoadError) -> EvalError {
     }
 }
 
-/// Collect every `.m1scr` under `dir` (recursively) as `(basename, source)`
-/// pairs. Sources are lossy-UTF-8 decoded. Mirrors `m1-doc/src/loader.rs`.
-fn collect_scripts(dir: &Path) -> Result<Vec<(String, String)>, EvalError> {
-    let mut paths = Vec::new();
-    collect_extension_paths(dir, "m1scr", &mut paths)?;
-    paths.sort();
+/// Keep the project's logical filename when the physical suffix or basename
+/// differs only in ASCII case. The typechecker's scope index uses exact keys.
+fn collect_scripts(
+    paths: Vec<PathBuf>,
+    project: &Project,
+) -> Result<Vec<(String, String)>, EvalError> {
+    let mut declared = HashMap::new();
+    for symbol in project.symbols().iter() {
+        let Some(filename) = symbol.filename.as_deref() else {
+            continue;
+        };
+        if !filename.to_ascii_lowercase().ends_with(".m1scr") {
+            continue;
+        }
+        if let Some(previous) = declared.insert(filename.to_ascii_lowercase(), filename)
+            && previous != filename
+        {
+            return Err(EvalError::UnsupportedConstruct {
+                kind: format!(
+                    "ambiguous project script declarations {previous:?} and {filename:?}"
+                ),
+                at: 0,
+            });
+        }
+    }
     let mut names = HashMap::new();
     let mut out = Vec::new();
     for path in paths {
-        // Preserve the script extension rule used by conformance manifests.
-        if path.extension().and_then(|extension| extension.to_str()) != Some("m1scr") {
-            continue;
-        }
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -392,7 +468,9 @@ fn collect_scripts(dir: &Path) -> Result<Vec<(String, String)>, EvalError> {
                 at: 0,
             })?
             .to_string();
-        if let Some(first) = names.insert(name.clone(), path.clone()) {
+        let key = name.to_ascii_lowercase();
+        let name = declared.get(&key).copied().unwrap_or(&name).to_owned();
+        if let Some(first) = names.insert(key, path.clone()) {
             return Err(EvalError::UnsupportedConstruct {
                 kind: format!(
                     "duplicate script basename {name:?}: {} and {}",
@@ -466,7 +544,7 @@ mod tests {
         let link = scripts.join("loop");
         std::os::unix::fs::symlink(temp.path(), &link).unwrap();
 
-        let error = collect_scripts(temp.path()).expect_err("directory cycle must fail");
+        let error = discover_sources(temp.path(), false).expect_err("directory cycle must fail");
         let message = error.to_string();
         assert!(message.contains("directory cycle"), "{message}");
         assert!(message.contains(link.to_str().unwrap()), "{message}");
@@ -479,7 +557,8 @@ mod tests {
         let link = temp.path().join("Demo.Update.m1scr");
         std::os::unix::fs::symlink(temp.path().join("missing.m1scr"), &link).unwrap();
 
-        let error = collect_scripts(temp.path()).expect_err("unreadable script link must fail");
+        let error =
+            discover_sources(temp.path(), false).expect_err("unreadable script link must fail");
         let message = error.to_string();
         assert!(message.contains("cannot inspect project path"), "{message}");
         assert!(message.contains(link.to_str().unwrap()), "{message}");

@@ -68,6 +68,20 @@ until compared with captured M1 output. See the
 [README maturity contract](../README.md#maturity-contract) for the evidence
 labels and current status of each evaluator area.
 
+## Project discovery
+
+The loader reads scripts and DBC files beneath the selected project's
+directory. Discovery matches `Project.m1prj`, `.m1scr` and `.m1dbc` without
+regard to ASCII case. It skips Git metadata and stops at nested projects.
+When the project declares a script filename, that spelling identifies it in
+the trace. Duplicate script basenames that differ only in case are ambiguous
+and fail the load.
+
+By default the loader follows linked sources and reports directory cycles.
+The CLI's `--strict-inputs` mode and the library's `Engine::load_strict`
+reject symlinks in the project tree. Conformance fixtures always reject
+linked sources. Use a self-contained checkout for these runs.
+
 ## Scenario file
 
 The primary format is TOML; JSON of the same shape is also accepted.

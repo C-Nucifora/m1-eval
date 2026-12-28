@@ -132,6 +132,7 @@ pub(super) fn run(args: ExtractArgs) -> Result<(), String> {
             return Err("--log must name a .csv or .ld file".into());
         }
         let project = super::resolve_project(args.project.clone())
+            .map_err(|error| format!("project discovery failed: {error}"))?
             .ok_or("no Project.m1prj found for log import (pass --project or set $M1_PROJECT)")?;
         let mut engine =
             Engine::load(&project, None).map_err(|_| "cannot load the project for log import")?;

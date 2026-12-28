@@ -350,3 +350,63 @@ base_rate_hz = 100.0
         .assert()
         .code(1);
 }
+
+#[test]
+fn mixed_case_project_and_script_extensions_keep_the_declared_function_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("pRoJeCt.M1PRJ");
+    std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+    std::fs::copy(
+        mini_dir().join("Scripts/Demo.Update.m1scr"),
+        tmp.path().join("Demo.Update.M1SCR"),
+    )
+    .unwrap();
+    let scenario = write_scenario(tmp.path(), SCENARIO);
+    let run = || {
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.env_remove("M1_PROJECT")
+            .current_dir(tmp.path())
+            .arg("--scenario")
+            .arg(&scenario)
+            .args([
+                "--strict-inputs",
+                "--debug-trace",
+                "--set-input",
+                "Gain=3.0",
+            ]);
+        cmd
+    };
+    let result = run().assert().success();
+    let trace: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(trace["channels"]["Root.Demo.Output"][0], 60);
+    assert_eq!(trace["debug"]["events"][0]["script"], "Demo.Update.m1scr");
+
+    let sibling = tmp.path().join("Other");
+    std::fs::create_dir(&sibling).unwrap();
+    std::fs::write(sibling.join("demo.update.m1scr"), "Output = 0.0;").unwrap();
+    let result = run().assert().code(1);
+    assert!(
+        String::from_utf8_lossy(&result.get_output().stderr).contains("duplicate script basename")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_cli_rejects_linked_sources_before_execution_but_default_loads_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("Project.m1prj");
+    std::fs::copy(mini_dir().join("Project.m1prj"), &project).unwrap();
+    std::os::unix::fs::symlink(mini_dir().join("Scripts"), tmp.path().join("Scripts")).unwrap();
+    let scenario = write_scenario(tmp.path(), SCENARIO);
+    let run = || {
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.arg("--project")
+            .arg(&project)
+            .arg("--scenario")
+            .arg(&scenario);
+        cmd
+    };
+    run().assert().success();
+    let result = run().arg("--strict-inputs").assert().code(1);
+    assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("symlink"));
+}

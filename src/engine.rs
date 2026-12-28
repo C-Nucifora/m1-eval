@@ -28,7 +28,7 @@ use crate::diff::{Counterfactual, Diff};
 use crate::error::EvalError;
 use crate::execution_coverage::{ExecutionCoverage, Tracker};
 use crate::hardware::HardwareAdapter;
-use crate::loader::{Loaded, load};
+use crate::loader::{Loaded, load_inner};
 use crate::log::Log;
 use crate::runner::{self, CounterfactualCfg};
 use crate::scenario::Scenario;
@@ -64,13 +64,22 @@ impl Engine {
     /// a project that will not load or a calibration that will not parse. The
     /// counterfactual log starts unset (`log: None`).
     pub fn load(project: &Path, cfg: Option<&Path>) -> Result<Engine, EvalError> {
-        let loaded = load(project, cfg)?;
-        Ok(Engine {
+        Ok(Self::from_loaded(load_inner(project, cfg, false)?))
+    }
+
+    /// Load the project without following linked scripts or source directories.
+    /// Use this entry point for CI before enabling strict scenario bindings.
+    pub fn load_strict(project: &Path, cfg: Option<&Path>) -> Result<Engine, EvalError> {
+        Ok(Self::from_loaded(load_inner(project, cfg, true)?))
+    }
+
+    fn from_loaded(loaded: Loaded) -> Engine {
+        Engine {
             loaded,
             options: RunOptions::default(),
             log: None,
             overrides: Vec::new(),
-        })
+        }
     }
 
     /// Set caller-controlled options for subsequent runs. Each run still
