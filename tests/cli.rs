@@ -326,6 +326,43 @@ fn whole_project_with_target_is_usage_error() {
 }
 
 #[test]
+fn strict_inputs_reject_unknown_scenario_tables_and_misplaced_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut json = serde_json::json!({
+        "mode": "function", "target": "Demo.Update", "duration_s": 0.03,
+        "base_rate_hz": 100.0,
+        "inputs": [{"channel": "Speed", "const": 20.0, "bias": 2.0}]
+    });
+    for (name, body, unknown) in [
+        ("case.json", json.to_string(), "inputs.0.bias"),
+        (
+            "case.toml",
+            format!("{SCENARIO}\n[[simulations.sensors]]\nchannel = 'Speed'\nbias = 10.0"),
+            "simulations",
+        ),
+    ] {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.arg("--project")
+            .arg(mini_dir().join("Project.m1prj"))
+            .arg("--config")
+            .arg(mini_dir().join("parameters.m1cfg"))
+            .arg("--scenario")
+            .arg(&path);
+        cmd.assert().success();
+        let failed = cmd.arg("--strict-inputs").assert().code(1);
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        assert!(stderr.contains(unknown), "{stderr}");
+        assert!(failed.get_output().stdout.is_empty());
+    }
+    json["inputs"][0].as_object_mut().unwrap().remove("bias");
+    let valid = json.to_string();
+    assert!(m1_eval::ScenarioFile::from_json_strict(&valid).is_ok());
+    assert!(m1_eval::ScenarioFile::from_json_strict(&format!("{valid} {{}}")).is_err());
+}
+
+#[test]
 fn unresolved_target_is_eval_error() {
     // A scenario naming a function that does not exist in the project: the engine
     // ran and failed loud → exit 1.

@@ -34,7 +34,7 @@ m1-eval --conformance FIXTURE [--conformance FIXTURE]...
 | `--target <CHANNEL>` | Override the scenario's mode: run this target channel plus its upstream dependency cone. Mutually exclusive with `--function` and `--whole-project`. |
 | `--whole-project` | Override the scenario's mode: run the whole-project multi-rate scheduler (every periodically-scheduled function at its own rate; `On Startup` functions run once first). Mutually exclusive with `--function` and `--target`. |
 | `--allow-default-inputs` | Whole-project mode: substitute type-correct startup defaults for unseeded channel reads instead of failing loud. Ordinary channel substitutions are reported on stderr. Missing table cells instead produce an external `0.0` recorded only in trace metadata. Strict fail-loud is the default. |
-| `--strict-inputs` | Reject unresolved targets, symbols without a scalar value and duplicate aliases in the same input layer before running any script. |
+| `--strict-inputs` | Reject unknown scenario fields, unresolved targets, symbols without a scalar value and duplicate aliases in the same input layer before running any script. |
 | `--set-input PATH=JSON` | Replace a scenario input for this run. Repeat for different paths. Each path must resolve. |
 | `--trace-format legacy` or `--trace-format aligned` | Select the JSON layout. The default is `legacy`. CSV always uses exact tick positions. |
 | `--debug-trace` | Add [execution history](debug-trace.md) to aligned JSON. Works with scenarios and log replay. |
@@ -187,6 +187,8 @@ Library users parse a complete file with `ScenarioFile::from_toml_str` or
 `ScenarioFile::from_json_str`, set `RunOptions.simulation` from the file and
 pass its `scenario` to `Engine::run`. Plain `Scenario` parsing rejects a file
 with simulation settings so a caller cannot silently discard them.
+Use `ScenarioFile::from_toml_strict` or `ScenarioFile::from_json_strict` to
+catch misspelled fields such as `simulations.sensors` during parsing.
 
 ### Validate inputs and try a new value
 

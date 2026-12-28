@@ -23,6 +23,7 @@ ld = ["dep:motec-i2"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
 # An adjacent floating-point timestamp can put a keyframe on the wrong tick.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"

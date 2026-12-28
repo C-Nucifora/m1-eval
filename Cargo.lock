@@ -421,6 +421,7 @@ dependencies = [
  "motec-i2",
  "roxmltree",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2",
  "tempfile",

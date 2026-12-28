@@ -301,6 +301,39 @@ pub struct ScenarioFile {
 }
 
 impl ScenarioFile {
+    /// Parse TOML and reject unrecognised fields, including misspelled tables.
+    pub fn from_toml_strict(s: &str) -> Result<Self, EvalError> {
+        let de = toml::de::Deserializer::parse(s).map_err(Self::invalid_document)?;
+        Self::from_strict(de)
+    }
+
+    /// Parse JSON and reject unrecognised fields, including misspelled objects.
+    pub fn from_json_strict(s: &str) -> Result<Self, EvalError> {
+        let mut de = serde_json::Deserializer::from_str(s);
+        let file = Self::from_strict(&mut de)?;
+        de.end().map_err(Self::invalid_document)?;
+        Ok(file)
+    }
+
+    fn invalid_document(reason: impl std::fmt::Display) -> EvalError {
+        EvalError::UnsupportedConstruct {
+            kind: format!("scenario parse error: {reason}"),
+            at: 0,
+        }
+    }
+
+    fn from_strict<'de>(de: impl serde::Deserializer<'de>) -> Result<Self, EvalError> {
+        let mut unknown = None;
+        let raw = serde_ignored::deserialize(de, |path| {
+            unknown.get_or_insert_with(|| path.to_string());
+        })
+        .map_err(Self::invalid_document)?;
+        if let Some(path) = unknown {
+            return Err(Self::invalid_document(format!("unknown field {path:?}")));
+        }
+        Self::from_raw(raw)
+    }
+
     /// Parse a complete TOML scenario and retain virtual hardware settings.
     pub fn from_toml_str(s: &str) -> Result<Self, EvalError> {
         let raw: RawScenario = toml::from_str(s).map_err(|e| EvalError::UnsupportedConstruct {

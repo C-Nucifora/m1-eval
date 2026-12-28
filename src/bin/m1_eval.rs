@@ -132,8 +132,8 @@ struct Args {
     #[arg(long)]
     allow_default_inputs: bool,
 
-    /// Reject linked project sources and unknown scenario inputs, overrides
-    /// and initial values. Replay permits unrelated telemetry columns.
+    /// Reject linked project sources, unknown scenario fields and unresolved
+    /// inputs, overrides and initial values. Replay permits unrelated columns.
     #[arg(long, conflicts_with = "conformance")]
     strict_inputs: bool,
 
@@ -244,16 +244,17 @@ fn format_for(out: &Path) -> OutFormat {
 /// Read and parse a scenario file, picking the parser by extension (`.json` →
 /// JSON, otherwise TOML). Returns a usage-style message string on read failure so
 /// `main` can decide the exit code.
-fn load_scenario(path: &Path) -> Result<ScenarioFile, String> {
+fn load_scenario(path: &Path, strict: bool) -> Result<ScenarioFile, String> {
     let body = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_json = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    let parsed = if is_json {
-        ScenarioFile::from_json_str(&body)
-    } else {
-        ScenarioFile::from_toml_str(&body)
+    let parsed = match (is_json, strict) {
+        (true, true) => ScenarioFile::from_json_strict(&body),
+        (true, false) => ScenarioFile::from_json_str(&body),
+        (false, true) => ScenarioFile::from_toml_strict(&body),
+        (false, false) => ScenarioFile::from_toml_str(&body),
     };
     parsed.map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -572,7 +573,7 @@ fn main() {
 
     // Evaluate the scenario, if given.
     if let Some(scenario_path) = args.scenario {
-        let file = match load_scenario(&scenario_path) {
+        let file = match load_scenario(&scenario_path, args.strict_inputs) {
             Ok(s) => s,
             Err(msg) => {
                 eprintln!("m1-eval: {msg}");
