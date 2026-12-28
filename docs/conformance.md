@@ -113,8 +113,8 @@ tolerance = { type = "floating-point", absolute = "0.000001", relative = "0.0000
 
 `project.files` must be the exact evaluator input set: the project descriptor,
 the selected calibration, and every `.m1scr` and `.m1dbc` below the
-descriptor's directory. The loader recognises CAN database extensions
-regardless of case. Older fixtures with DBCs need their hashes added
+descriptor's directory. The loader matches script and CAN database
+extensions without regard to ASCII case. Older fixtures with DBCs need their hashes added
 after checking the files against the original capture.
 Project discovery skips Git metadata and directories containing their own
 `Project.m1prj` file, regardless of the marker's case. Their scripts and DBCs
@@ -142,7 +142,7 @@ with the tick grid. An expected channel must be evaluator-computed. A channel
 that only repeats an input, an initial seed, or another external value is
 rejected instead of producing a vacuous conformance pass. Expected channels
 must be disjoint from fixture input channels. A run that consults an external
-stub or source not declared as fixture input or initial state is also rejected.
+stub or a source without a corresponding fixture declaration is also rejected.
 
 Whole-project fixtures may also declare an exact schedule-execution sequence:
 
@@ -159,6 +159,33 @@ This optional check compares the runner's recorded schedule trace strictly, in
 order. It is useful for synthetic scheduler regressions and future M1 Sim
 schedule captures, but a synthetic schedule fixture still does not count as M1
 compatibility evidence.
+
+## Virtual hardware fixtures
+
+The optional `can`, `serial` and `simulation` tables use the same fields as
+[scenario files](cli.md#scenario-file). Use canonical project paths for
+every command, feedback and sensor channel. A fixture that checks a quiet
+bus or port must declare it explicitly with `can = { rx = [] }` or
+`serial = { rx = [] }` at the top level. A serial device rule also declares
+a serial RX source. Other external calls, including generic stubs, still
+fail validation. Assert on a script-computed output, since repeating a
+modeled feedback channel cannot establish correct script behavior.
+
+```sh
+m1-eval --conformance tests/fixtures/conformance/synthetic-can-bench.toml \
+        --conformance tests/fixtures/conformance/synthetic-controls-bench.toml
+```
+
+The [CAN example](virtual-can.md#arbitration-and-wire-time) expects two
+received IDs in priority order and the arrival tick of each frame. The
+[controls example](simulation.md) checks a first-order response, a sensor
+bias of one, drift of one unit per tick and a one-tick serial reply. Its
+nominal positions are 0, 5, 7.5 and 8.75. Applying bias and drift gives
+the independently calculated observations 1, 7, 10.5 and 12.75.
+
+These synthetic fixtures test the evaluator models. Neither qualifies as an
+M1 Sim capture. Older evaluators reject the additional tables as unknown
+fields, so use a release that supports the virtual hardware models.
 
 ## Typed values and comparisons
 

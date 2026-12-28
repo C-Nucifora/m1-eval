@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Synthetic values derived by hand. No licensed simulator or ECU capture.
+schema_version = 1
+name = "Actuator response, sensor drift and serial replies"
+calculation_rate_hz = 100.0
+
+[project]
+root = "../controls-bench"
+project = "Project.m1prj"
+
+[[project.files]]
+path = "Project.m1prj"
+sha256 = "ad9ea72224279affce2d1426831c76248a143f4647a47461ef75de4f523e0fa6"
+
+[[project.files]]
+path = "Scripts/Bench.Init.m1scr"
+sha256 = "ecbfa8a20ef9b2803c9d785f912c249e8371f1ccf31df2b24c233af6e9b5b7fc"
+
+[[project.files]]
+path = "Scripts/Bench.Update.m1scr"
+sha256 = "5c99a10296a4d35d9fbbe95760f326e0a7f1b09e1527920f9f1286d4d039dcc9"
+
+[provenance]
+kind = "synthetic"
+source = "Actuator response, sensor drift and serial replies"
+procedure = "docs/conformance.md#virtual-hardware-fixtures"
+
+[run]
+mode = "whole-project"
+
+[[simulation.actuators]]
+command = "Root.Bench.Command"
+feedback = "Root.Bench.Position"
+initial = 0.0
+time_constant_s = 0.01
+
+[[simulation.sensors]]
+channel = "Root.Bench.Position"
+bias = 1.0
+drift_per_s = 100.0
+
+[[simulation.serial_devices]]
+port = 0
+request = [0x31]
+response = [0x5A]
+delay_s = 0.01
+
+[[steps]]
+time_s = 0.0
+
+[[steps.inputs]]
+channel = "Root.Bench.Demand"
+value = { type = "floating-point", value = "10" }
+
+[[steps.expected]]
+channel = "Root.Bench.Observed"
+value = { type = "floating-point", value = "1" }
+tolerance = { type = "floating-point", absolute = "0" }
+
+[[steps.expected]]
+channel = "Root.Bench.Device Byte"
+value = { type = "integer", value = -1 }
+
+[[steps]]
+time_s = 0.01
+
+[[steps.expected]]
+channel = "Root.Bench.Observed"
+value = { type = "floating-point", value = "7" }
+tolerance = { type = "floating-point", absolute = "0" }
+
+[[steps.expected]]
+channel = "Root.Bench.Device Byte"
+value = { type = "integer", value = 90 }
+
+[[steps]]
+time_s = 0.02
+
+[[steps.expected]]
+channel = "Root.Bench.Observed"
+value = { type = "floating-point", value = "10.5" }
+tolerance = { type = "floating-point", absolute = "0" }
+
+[[steps.expected]]
+channel = "Root.Bench.Device Byte"
+value = { type = "integer", value = 90 }
+
+[[steps]]
+time_s = 0.03
+
+[[steps.expected]]
+channel = "Root.Bench.Observed"
+value = { type = "floating-point", value = "12.75" }
+tolerance = { type = "floating-point", absolute = "0" }
+
+[[steps.expected]]
+channel = "Root.Bench.Device Byte"
+value = { type = "integer", value = 90 }

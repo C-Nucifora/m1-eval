@@ -918,6 +918,24 @@ impl RawScenario {
     }
 }
 
+// Conformance documents use exactly the same validation and timestamp order
+// as scenario documents, including the explicit empty-stream case.
+impl<'de> Deserialize<'de> for CanScenario {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawCan::deserialize(deserializer)?
+            .into_can()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for SerialScenario {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawSerial::deserialize(deserializer)?
+            .into_serial()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl RawCan {
     fn into_can(self) -> Result<CanScenario, EvalError> {
         let mut rx = self

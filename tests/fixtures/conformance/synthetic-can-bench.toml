@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Synthetic values derived by hand. No licensed simulator or ECU capture.
+schema_version = 1
+name = "Buffered CAN arbitration and arrival ticks"
+calculation_rate_hz = 1000.0
+
+[project]
+root = "../can-bench"
+project = "Project.m1prj"
+
+[[project.files]]
+path = "Project.m1prj"
+sha256 = "54e4ffcdbbe4ea7a8f2f7c06822a3a3d4ad2878717892796aa775b30f9ed924c"
+
+[[project.files]]
+path = "Scripts/Bench.Update.m1scr"
+sha256 = "662ecb70c2488baea673cdd4ae3c8a082a71e663f481c91a690b9f7e164566e5"
+
+[provenance]
+kind = "synthetic"
+source = "Buffered CAN arbitration and arrival ticks"
+procedure = "docs/conformance.md#virtual-hardware-fixtures"
+
+[run]
+mode = "function"
+target = "Bench.Update"
+
+[[simulation.buses]]
+bus = 0
+bitrate_bps = 500000
+
+[[can.rx]]
+time_s = 0.0
+bus = 0
+id = 0x2F0
+bytes = [1, 2, 3, 4, 5, 6, 7, 8]
+
+[[can.rx]]
+time_s = 0.0
+bus = 0
+id = 0x123
+bytes = [8, 7, 6, 5, 4, 3, 2, 1]
+
+[[steps]]
+time_s = 0.0
+
+[[steps.expected]]
+channel = "Root.Bench.Received"
+value = { type = "unsigned-integer", value = 0 }
+
+[[steps.expected]]
+channel = "Root.Bench.Arrival"
+value = { type = "unsigned-integer", value = 0 }
+
+[[steps]]
+time_s = 0.001
+
+[[steps.expected]]
+channel = "Root.Bench.Received"
+value = { type = "unsigned-integer", value = 291 }
+
+[[steps.expected]]
+channel = "Root.Bench.Arrival"
+value = { type = "unsigned-integer", value = 1 }
+
+[[steps]]
+time_s = 0.002
+
+[[steps.expected]]
+channel = "Root.Bench.Received"
+value = { type = "unsigned-integer", value = 752 }
+
+[[steps.expected]]
+channel = "Root.Bench.Arrival"
+value = { type = "unsigned-integer", value = 1 }
+
+[[steps]]
+time_s = 0.003
+
+[[steps.expected]]
+channel = "Root.Bench.Received"
+value = { type = "unsigned-integer", value = 0 }
+
+[[steps.expected]]
+channel = "Root.Bench.Arrival"
+value = { type = "unsigned-integer", value = 0 }
