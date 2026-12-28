@@ -22,6 +22,7 @@ use crate::value::M1ScalarKind;
 use m1_can::{CanDbcSource, CanRuntimeModel, runtime_model_loaded};
 use m1_typecheck::Project;
 use m1_typecheck::parsed::{ParsedScript, parse_all};
+use m1_typecheck::symbols::SymbolKind;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -458,8 +459,21 @@ fn collect_scripts(
     project: &Project,
 ) -> Result<Vec<(String, String)>, EvalError> {
     let mut declared = HashMap::new();
+    let mut conventional = HashMap::<String, Vec<String>>::new();
     for symbol in project.symbols().iter() {
         let Some(filename) = symbol.filename.as_deref() else {
+            // M1 Build can omit Filename. Only use a conventional name when
+            // a source actually exists. Many built-in methods have no script.
+            if matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+                && let Some(stem) = symbol.path.strip_prefix("Root.")
+                && !stem.contains(['/', '\\', ':'])
+            {
+                let name = format!("{stem}.m1scr");
+                conventional
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(name);
+            }
             continue;
         };
         if !filename.to_ascii_lowercase().ends_with(".m1scr") {
@@ -504,7 +518,22 @@ fn collect_scripts(
             });
         }
         let key = name.to_ascii_lowercase();
-        let name = declared.remove(&key).unwrap_or(name);
+        // An explicit claim and an implicit claim can resolve to different
+        // owners in the function and group indexes. Never pick by XML order.
+        let name = match (
+            declared.remove(&key),
+            conventional.get(&key).map(Vec::as_slice),
+        ) {
+            (Some(filename), None) => filename,
+            (None, Some([filename])) => filename.as_str(),
+            (None, None) => name,
+            (_, Some(_)) => {
+                return Err(EvalError::UnsupportedConstruct {
+                    kind: format!("ambiguous conventional script basename {name:?}"),
+                    at: 0,
+                });
+            }
+        };
         if let Some(first) = names.insert(key, path.clone()) {
             return Err(EvalError::UnsupportedConstruct {
                 kind: format!(

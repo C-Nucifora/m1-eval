@@ -428,6 +428,79 @@ fn mixed_case_project_and_script_extensions_keep_the_declared_function_scope() {
 }
 
 #[test]
+fn mixed_case_conventional_scripts_run_on_schedule_without_requiring_builtin_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let project = root.join("Project.m1prj");
+    let scenario = write_scenario(
+        root,
+        &SCENARIO.replace(
+            "mode = \"function\"\ntarget = \"Demo.Update\"",
+            "mode = \"whole-project\"",
+        ),
+    );
+    let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj")).unwrap();
+    let original = r#"<Component Classname="BuiltIn.FuncUser" Filename="Demo.Update.m1scr" Name="Root.Demo.Update"/>"#;
+    let update = r#"
+        <Component Classname="BuiltIn.GroupCompound" Name="Root.Events"/>
+        <Component Classname="BuiltIn.EventKernel" Name="Root.Events.On 100Hz"/>
+        <Component Classname="BuiltIn.MethodUser" Name="Root.Demo.Unused"/>
+        <Component Classname="BuiltIn.FuncGenerated" Name="Root.Demo.Generated"/>
+        <Component Classname="BuiltIn.FuncUser" Name="Root.Demo.Update">
+            <Props SelectedTrigger="Root.Events.On 100Hz"/>
+        </Component>"#;
+    std::fs::write(root.join("DEMO.UPDATE.M1SCR"), "Output = Speed;").unwrap();
+    let run = || {
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.arg("--project")
+            .arg(&project)
+            .arg("--scenario")
+            .arg(&scenario)
+            .args(["--strict-inputs", "--debug-trace"]);
+        cmd
+    };
+    for class in ["FuncUser", "CalFuncUser", "FuncGenerated", "MethodUser"] {
+        std::fs::write(
+            &project,
+            xml.replace(original, &update.replace("FuncUser", class)),
+        )
+        .unwrap();
+        let mut command = run();
+        if class == "CalFuncUser" {
+            // Calibration helpers are callable, never scheduled by a trigger.
+            let scheduled = run().assert().success();
+            let trace: serde_json::Value =
+                serde_json::from_slice(&scheduled.get_output().stdout).unwrap();
+            assert!(trace["channels"]["Root.Demo.Output"].is_null());
+            command.args(["--function", "Root.Demo.Update"]);
+        }
+        let execution = command.assert().success();
+        let trace: serde_json::Value =
+            serde_json::from_slice(&execution.get_output().stdout).unwrap();
+        assert_eq!(
+            trace["channels"]["Root.Demo.Output"],
+            serde_json::json!([20, 20, 20]),
+            "{class}"
+        );
+        assert_eq!(trace["debug"]["events"][0]["script"], "Demo.Update.m1scr");
+    }
+    for ambiguous in [
+        update.replace("Root.Demo.Unused", "Root.Demo.update"),
+        update.replace(
+            r#"Name="Root.Demo.Unused""#,
+            r#"Name="Root.Demo.Unused" Filename="Demo.Update.m1scr""#,
+        ),
+    ] {
+        std::fs::write(&project, xml.replace(original, &ambiguous)).unwrap();
+        let execution = run().assert().code(1);
+        assert!(
+            String::from_utf8_lossy(&execution.get_output().stderr)
+                .contains("ambiguous conventional")
+        );
+    }
+}
+
+#[test]
 fn relative_script_declarations_keep_scope_and_basename_trace_keys() {
     let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj")).unwrap();
     for filename in ["Scripts/Device.m1scr", r"Scripts\Device.m1scr"] {

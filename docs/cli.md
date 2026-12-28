@@ -77,7 +77,10 @@ A project can declare a script by basename or by a project-relative path
 using either slash style. Every path component must match a discovered file,
 ignoring ASCII case. Absolute paths, empty components, `.` and `..` are invalid.
 Script basenames must be unique across directories, ignoring ASCII case.
-Traces, call sites and coverage use the basename with its declared spelling.
+If a function or method omits `Filename`, the loader matches a conventional
+name such as `Demo.Update.m1scr` for `Root.Demo.Update`. An explicit filename and a
+conventional name cannot claim the same script. Traces, call sites and
+coverage use the declared or conventional basename.
 
 By default the loader follows linked sources and reports directory cycles.
 The CLI's `--strict-inputs` mode and the library's `Engine::load_strict`
