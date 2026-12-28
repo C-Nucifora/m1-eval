@@ -191,6 +191,22 @@ The multi-rate model:
   fallback described in Quickstart. Arithmetic errors are not inputs: integer
   division/modulo by zero always fails loud, opt-in or not.
 
+### `--capabilities`
+
+Run `m1-eval --capabilities` on its own to check the installed binary before
+submitting a scenario. It prints one JSON object to stdout without reading a
+project, calibration or scenario. The first schema has `version: 1`, a
+`package_version` string and a `features` array. This build advertises
+`strict_inputs`, `aligned_trace`, `simulation.buses`, `simulation.sensors`,
+`simulation.actuators`, `simulation.serial_devices`, `can_buffers`,
+`execution_coverage` and `debug_trace`.
+
+Older binaries can silently ignore a `[simulation]` section. Clients should
+check for `--capabilities` in `--help`, verify the schema version and require
+each requested feature by name. Treat missing or malformed reports as
+unknown support and skip runs that depend on those features. Ignore extra
+fields and feature names. Use `--coverage` separately to check a project.
+
 ### `--coverage`
 
 Before running, `m1-eval --coverage` reports, per project, which builtins and

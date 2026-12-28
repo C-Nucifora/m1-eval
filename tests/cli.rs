@@ -410,3 +410,46 @@ fn strict_cli_rejects_linked_sources_before_execution_but_default_loads_them() {
     let result = run().arg("--strict-inputs").assert().code(1);
     assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("symlink"));
 }
+
+#[test]
+fn capabilities_are_discoverable_without_project_or_file_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = || {
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.current_dir(tmp.path())
+            .env("M1_PROJECT", tmp.path().join("missing.m1prj"));
+        cmd
+    };
+    let help = cmd().arg("--help").assert().success();
+    assert!(String::from_utf8_lossy(&help.get_output().stdout).contains("--capabilities"));
+    let output = cmd().arg("--capabilities").assert().success().stderr("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["package_version"], env!("CARGO_PKG_VERSION"));
+    let features = report["features"].as_array().unwrap();
+    for contract in [
+        "strict_inputs",
+        "aligned_trace",
+        "simulation.buses",
+        "simulation.sensors",
+        "simulation.actuators",
+        "simulation.serial_devices",
+        "can_buffers",
+        "execution_coverage",
+        "debug_trace",
+    ] {
+        assert!(features.iter().any(|f| f == contract), "{contract}");
+    }
+    for args in [
+        &["--project", "Project.m1prj"][..],
+        &["--out", "trace.json"],
+        &["--scenario", "scenario.toml"],
+        &["--coverage"],
+        &["--conformance", "fixture.toml"],
+        &["--debug-trace"],
+        &["extract"],
+    ] {
+        cmd().arg("--capabilities").args(args).assert().code(2);
+    }
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}

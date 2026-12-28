@@ -64,6 +64,11 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
+    /// Print a versioned JSON list of supported evaluator features and exit.
+    /// Takes no other arguments and does not discover or load a project.
+    #[arg(long, exclusive = true)]
+    capabilities: bool,
+
     /// Run a typed conformance fixture. Repeat to run a suite. Each fixture
     /// carries its own project paths, hashes, tick grid, and expected values.
     #[arg(
@@ -398,6 +403,26 @@ fn emit(
 
 fn main() {
     let args = Args::parse();
+
+    if args.capabilities {
+        let report = serde_json::json!({
+            "version": 1,
+            "package_version": env!("CARGO_PKG_VERSION"),
+            "features": [
+                "strict_inputs",
+                "aligned_trace",
+                "simulation.buses",
+                "simulation.sensors",
+                "simulation.actuators",
+                "simulation.serial_devices",
+                "can_buffers",
+                "execution_coverage",
+                "debug_trace",
+            ]
+        });
+        println!("{report}");
+        return;
+    }
 
     if let Some(Command::Extract(options)) = args.command {
         if let Err(error) = extract::run(options) {
