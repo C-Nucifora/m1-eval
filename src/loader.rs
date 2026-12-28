@@ -2,7 +2,7 @@
 //! Project + calibration loader.
 //!
 //! Mirrors the discovery/loading pattern in `m1-doc/src/loader.rs`: recursively
-//! collect every `*.m1scr` under the project directory as `(basename, source)`
+//! collect every `*.m1scr` under the project directory as `(logical name, source)`
 //! pairs, build the `m1-typecheck` [`Project`], infer user-function return types
 //! from the script bodies, then read the calibration *values* from the optional
 //! `.m1cfg`.
@@ -130,7 +130,7 @@ pub(crate) fn load_inner(
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let paths = discover_sources(project_dir, reject_links)?;
-    let pairs = collect_scripts(paths.scripts, &project)?;
+    let pairs = collect_scripts(project_dir, paths.scripts, &project)?;
 
     // Parse each discovered script exactly once; the CSTs are shared with the
     // return-type inference pass and reused by the evaluator each tick.
@@ -432,9 +432,28 @@ fn load_err(e: m1_typecheck::project::LoadError) -> EvalError {
     }
 }
 
-/// Keep the project's logical filename when the physical suffix or basename
-/// differs only in ASCII case. The typechecker's scope index uses exact keys.
+/// Public call sites, traces and coverage use unique basenames even when the
+/// typechecker's exact scope key includes a project-relative directory.
+pub(crate) fn script_basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+/// Compare a declaration with an already discovered script. Never open an XML
+/// filename directly or bind a qualified declaration by basename alone.
+fn matches_relative_path(project_dir: &Path, path: &Path, filename: &str) -> bool {
+    let Ok(relative) = path.strip_prefix(project_dir) else {
+        return false;
+    };
+    let mut parts = filename.split(['/', '\\']);
+    relative.iter().all(|part| {
+        parts
+            .next()
+            .is_some_and(|expected| part.eq_ignore_ascii_case(expected))
+    }) && parts.next().is_none()
+}
+
 fn collect_scripts(
+    project_dir: &Path,
     paths: Vec<PathBuf>,
     project: &Project,
 ) -> Result<Vec<(String, String)>, EvalError> {
@@ -446,8 +465,19 @@ fn collect_scripts(
         if !filename.to_ascii_lowercase().ends_with(".m1scr") {
             continue;
         }
-        if let Some(previous) = declared.insert(filename.to_ascii_lowercase(), filename)
-            && previous != filename
+        if filename.contains(':')
+            || filename
+                .split(['/', '\\'])
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(EvalError::UnsupportedConstruct {
+                kind: format!("invalid project-relative script filename {filename:?}"),
+                at: 0,
+            });
+        }
+        let basename = script_basename(filename);
+        if let Some(previous) = declared.insert(basename.to_ascii_lowercase(), filename)
+            && (previous != filename || basename != filename)
         {
             return Err(EvalError::UnsupportedConstruct {
                 kind: format!(
@@ -466,10 +496,15 @@ fn collect_scripts(
             .ok_or_else(|| EvalError::UnsupportedConstruct {
                 kind: format!("script path {} is not valid UTF-8", path.display()),
                 at: 0,
-            })?
-            .to_string();
+            })?;
+        if name.contains('\\') {
+            return Err(EvalError::UnsupportedConstruct {
+                kind: format!("script basename {name:?} contains a path separator"),
+                at: 0,
+            });
+        }
         let key = name.to_ascii_lowercase();
-        let name = declared.get(&key).copied().unwrap_or(&name).to_owned();
+        let name = declared.remove(&key).unwrap_or(name);
         if let Some(first) = names.insert(key, path.clone()) {
             return Err(EvalError::UnsupportedConstruct {
                 kind: format!(
@@ -480,12 +515,29 @@ fn collect_scripts(
                 at: 0,
             });
         }
+        if script_basename(name) != name && !matches_relative_path(project_dir, &path, name) {
+            return Err(EvalError::UnsupportedConstruct {
+                kind: format!("project script {name:?} does not match {}", path.display()),
+                at: 0,
+            });
+        }
         let bytes = std::fs::read(&path).map_err(|error| EvalError::UnsupportedConstruct {
             kind: format!("cannot read script {}: {error}", path.display()),
             at: 0,
         })?;
         // Trace offsets must index the same decoded text as the editor.
-        out.push((name, m1_workspace::decode(bytes)));
+        out.push((name.to_owned(), m1_workspace::decode(bytes)));
+    }
+    if let Some(name) = declared
+        .values()
+        .copied()
+        .filter(|name| script_basename(name) != *name)
+        .min()
+    {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("missing project-relative script {name:?}"),
+            at: 0,
+        });
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)

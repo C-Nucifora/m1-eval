@@ -48,7 +48,7 @@ use crate::expr::{EvalCtx, EvalRuntime};
 use crate::hardware::{EvalTime, HardwareAdapter};
 use crate::ident::{Target, classify};
 use crate::inputs::{InputScope, RunOptions};
-use crate::loader::Loaded;
+use crate::loader::{Loaded, script_basename};
 use crate::log::Log;
 use crate::scenario::{InitialValue, InputSeries, IoSeries, RunMode, Scenario};
 use crate::schedule::{ScheduleDependency, SchedulePlan, build_schedule_plan};
@@ -630,6 +630,7 @@ fn tick_loop(
         seed_io_overrides(&mut env, &scenario.io, 0.0);
         for sched in &startup {
             let root = sched.script.cst.root();
+            let script_name = script_basename(&sched.script.name);
             let mut ctx = EvalCtx {
                 project: &loaded.project,
                 calib: &loaded.calib,
@@ -637,7 +638,7 @@ fn tick_loop(
                 state: &mut state,
                 group: sched.group.as_deref(),
                 fn_symbol: sched.fn_symbol.as_deref(),
-                script_name: &sched.script.name,
+                script_name,
                 dt: 1.0 / base_rate_hz,
                 scripts: &loaded.scripts,
                 signature_m1_types: Some(&loaded.signature_m1_types),
@@ -660,7 +661,7 @@ fn tick_loop(
                 can: crate::expr::CanRuntime::Shared(&mut can),
             };
             exec_script_with_runtime(&root, &mut ctx, &mut runtime)
-                .map_err(|e| e.in_script(&sched.script.name, None))?;
+                .map_err(|e| e.in_script(script_name, None))?;
         }
         trace.debug = startup_trace.debug.take();
         startup_written.extend(startup_trace.channels.keys().cloned());
@@ -746,6 +747,7 @@ fn tick_loop(
                 )
             });
             let root = sched.script.cst.root();
+            let script_name = script_basename(&sched.script.name);
             let execution_time = EvalTime::periodic(i as u64, t, 1.0 / base_rate_hz, plan.dt);
             let mut ctx = EvalCtx {
                 project: &loaded.project,
@@ -754,7 +756,7 @@ fn tick_loop(
                 state: &mut state,
                 group: sched.group.as_deref(),
                 fn_symbol: sched.fn_symbol.as_deref(),
-                script_name: &sched.script.name,
+                script_name,
                 dt: plan.dt,
                 scripts: &loaded.scripts,
                 signature_m1_types: Some(&loaded.signature_m1_types),
@@ -774,7 +776,7 @@ fn tick_loop(
                 can: crate::expr::CanRuntime::Shared(&mut can),
             };
             exec_script_with_runtime(&root, &mut ctx, &mut runtime)
-                .map_err(|e| e.in_script(&sched.script.name, Some(t)))?;
+                .map_err(|e| e.in_script(script_name, Some(t)))?;
             if schedule_plan.is_some() {
                 trace.record_schedule_execution(ScheduleExecution {
                     function: function.to_string(),
@@ -1057,14 +1059,14 @@ fn resolve_function<'a>(loaded: &'a Loaded, name: &str) -> Result<Scheduled<'a>,
     let script = loaded
         .scripts
         .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(name))
+        .find(|s| script_basename(&s.name).eq_ignore_ascii_case(name))
         // Then a `<stem>.m1scr` match (so `Demo.Update` finds `Demo.Update.m1scr`).
         .or_else(|| {
             let target = format!("{name}.m1scr");
             loaded
                 .scripts
                 .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(&target))
+                .find(|s| script_basename(&s.name).eq_ignore_ascii_case(&target))
         })
         // Then map a canonical function path back to its backing script via the
         // project's filename association.
@@ -1610,6 +1612,7 @@ pub(crate) fn run_counterfactual_inner(
             }
             let sched = &rated.sched;
             let root = sched.script.cst.root();
+            let script_name = script_basename(&sched.script.name);
             let mut ctx = EvalCtx {
                 project: &loaded.project,
                 calib: &loaded.calib,
@@ -1617,7 +1620,7 @@ pub(crate) fn run_counterfactual_inner(
                 state: &mut state,
                 group: sched.group.as_deref(),
                 fn_symbol: sched.fn_symbol.as_deref(),
-                script_name: &sched.script.name,
+                script_name,
                 dt: plan.dt,
                 scripts: &loaded.scripts,
                 signature_m1_types: Some(&loaded.signature_m1_types),
@@ -1637,7 +1640,7 @@ pub(crate) fn run_counterfactual_inner(
                 can: crate::expr::CanRuntime::Shared(&mut can),
             };
             exec_script_with_runtime(&root, &mut ctx, &mut runtime)
-                .map_err(|e| e.in_script(&sched.script.name, Some(t)))?;
+                .map_err(|e| e.in_script(script_name, Some(t)))?;
         }
 
         // 5. Record every channel that did not record this tick by holding its env

@@ -427,6 +427,110 @@ fn mixed_case_project_and_script_extensions_keep_the_declared_function_scope() {
     );
 }
 
+#[test]
+fn relative_script_declarations_keep_scope_and_basename_trace_keys() {
+    let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj")).unwrap();
+    for filename in ["Scripts/Device.m1scr", r"Scripts\Device.m1scr"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("scripts")).unwrap();
+        std::fs::write(
+            root.join("Project.m1prj"),
+            xml.replace("Demo.Update.m1scr", filename),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("scripts/dEVICE.M1SCR"),
+            "if (Speed > 0.0) { Output = Speed * Gain; }",
+        )
+        .unwrap();
+        let scenario = write_scenario(root, SCENARIO);
+        for target in ["Root.Demo.Update", "device", "DEVICE.M1SCR"] {
+            let result = Command::cargo_bin("m1-eval")
+                .unwrap()
+                .current_dir(root)
+                .args(["--project", "Project.m1prj", "--scenario"])
+                .arg(&scenario)
+                .args([
+                    "--function",
+                    target,
+                    "--strict-inputs",
+                    "--debug-trace",
+                    "--set-input",
+                    "Gain=3.0",
+                    "--execution-coverage",
+                    "coverage.json",
+                ])
+                .assert()
+                .success();
+            let trace: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            assert_eq!(trace["channels"]["Root.Demo.Output"][0], 60);
+            let events = trace["debug"]["events"].as_array().unwrap();
+            assert!(!events.is_empty());
+            assert!(events.iter().all(|event| event["script"] == "Device.m1scr"));
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.join("coverage.json")).unwrap())
+                    .unwrap();
+            assert_eq!(report["scripts"]["Device.m1scr"]["invocations"], 3);
+            assert_eq!(
+                report["scripts"]["Device.m1scr"]["decisions"][0]["true_count"],
+                3
+            );
+            std::fs::remove_file(root.join("coverage.json")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn relative_declarations_require_a_unique_discovered_script_at_the_declared_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let project = root.join("Project.m1prj");
+    let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj")).unwrap();
+    let scripts = root.join("Scripts");
+    std::fs::create_dir(&scripts).unwrap();
+    std::fs::write(scripts.join("Device.m1scr"), "Output = Speed;").unwrap();
+    let check = |filename: &str, expected: &str| {
+        std::fs::write(&project, xml.replace("Demo.Update.m1scr", filename)).unwrap();
+        let error = m1_eval::Engine::load_strict(&project, None)
+            .err()
+            .expect("invalid declaration");
+        assert!(
+            error.to_string().contains(expected),
+            "{filename:?}: {error}"
+        );
+    };
+    for filename in [
+        "/Scripts/Device.m1scr",
+        r"\\host\Scripts\Device.m1scr",
+        r"C:\Scripts\Device.m1scr",
+        "C:Device.m1scr",
+        "../Scripts/Device.m1scr",
+        "Scripts/./Device.m1scr",
+        "Scripts//Device.m1scr",
+    ] {
+        check(filename, "invalid project-relative");
+    }
+    check("Other/Device.m1scr", "does not match");
+    check("Scripts/Missing.m1scr", "missing project-relative");
+    let duplicate = xml.replace("Demo.Update.m1scr", "Scripts/Device.m1scr").replace(
+        "</List>",
+        r#"<Component Classname="BuiltIn.FuncUser" Filename="Other\DEVICE.M1SCR" Name="Root.Demo.Other"/></List>"#,
+    );
+    std::fs::write(&project, duplicate).unwrap();
+    let error = m1_eval::Engine::load_strict(&project, None)
+        .err()
+        .expect("ambiguous declaration");
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous project script declarations")
+    );
+    std::fs::write(scripts.join("pRoJeCt.M1PRJ"), &xml).unwrap();
+    check("Scripts/Device.m1scr", "missing project-relative");
+}
+
 #[cfg(unix)]
 #[test]
 fn strict_cli_rejects_linked_sources_before_execution_but_default_loads_them() {

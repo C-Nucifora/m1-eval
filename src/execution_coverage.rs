@@ -119,7 +119,7 @@ impl Tracker {
                 .collect();
             decisions.sort_unstable_by_key(|d| d.byte_offset);
             tracker.scripts.insert(
-                script.name.clone(),
+                crate::loader::script_basename(&script.name).to_owned(),
                 ScriptCoverage {
                     invocations: 0,
                     decisions,

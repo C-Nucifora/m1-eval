@@ -155,6 +155,54 @@ fn a_seeded_input_never_inherits_a_prior_script_writer() {
 }
 
 #[test]
+fn relative_declarations_preserve_scheduled_and_inline_trace_locations() {
+    for (name, scenario, scripts) in [
+        (
+            "multirate",
+            r#"mode="whole-project"
+duration_s=0.04
+base_rate_hz=100.0
+[[inputs]]
+channel="Root.MR.Seed"
+const=2.0"#,
+            ["MR.Init.m1scr", "MR.Slow Writer.m1scr"],
+        ),
+        (
+            "userfn",
+            r#"mode="function"
+target="Caller.Update"
+duration_s=0.02
+base_rate_hz=100.0
+[[inputs]]
+channel="Input"
+const=2.0"#,
+            ["Caller.Update.m1scr", "Helper.Compute.m1scr"],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let xml = std::fs::read_to_string(fixture(name).join("Project.m1prj")).unwrap();
+        std::fs::write(
+            tmp.path().join("Project.m1prj"),
+            xml.replace("Filename=\"", "Filename=\"Scripts\\"),
+        )
+        .unwrap();
+        let directory = tmp.path().join("Scripts");
+        std::fs::create_dir(&directory).unwrap();
+        for entry in std::fs::read_dir(fixture(name).join("Scripts")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), directory.join(entry.file_name())).unwrap();
+        }
+        let actual = run(tmp.path(), scenario);
+        let expected = run(&fixture(name), scenario);
+        assert_eq!(actual.to_aligned_json(), expected.to_aligned_json());
+        let events = actual.debug_events().unwrap();
+        for script in scripts {
+            assert!(events.iter().any(|event| event.script == script));
+        }
+    }
+}
+
+#[test]
 fn nested_calls_link_arguments_and_return_values_by_invocation() {
     let trace = run(
         &fixture("userfn"),

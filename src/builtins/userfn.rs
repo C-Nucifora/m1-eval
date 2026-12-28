@@ -187,7 +187,7 @@ pub(crate) fn call_with_runtime(
 
     // The callee's lexical context.
     let callee_group = ctx.project.group_for_script(&script.name);
-    let callee_script_name = script.name.clone();
+    let callee_script_name = crate::loader::script_basename(&script.name);
     let callee_root = script.cst.root();
 
     // 1. Save the caller frame: its locals and its `Out` slot. The callee runs in
@@ -225,7 +225,7 @@ pub(crate) fn call_with_runtime(
             state: ctx.state,
             group: callee_group.as_deref(),
             fn_symbol: Some(canon.as_str()),
-            script_name: &callee_script_name,
+            script_name: callee_script_name,
             dt: ctx.dt,
             scripts: ctx.scripts,
             signature_m1_types: ctx.signature_m1_types,
@@ -234,7 +234,7 @@ pub(crate) fn call_with_runtime(
             trace: ctx.trace.as_deref_mut(),
         };
         exec_script_with_runtime(&callee_root, &mut callee_ctx, runtime)
-            .map_err(|e| e.in_script(&callee_script_name, t))
+            .map_err(|e| e.in_script(callee_script_name, t))
     };
 
     // 4. Read the return value (the `Out` slot), then 5. restore the caller frame.

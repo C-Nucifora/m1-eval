@@ -73,9 +73,11 @@ labels and current status of each evaluator area.
 The loader reads scripts and DBC files beneath the selected project's
 directory. Discovery matches `Project.m1prj`, `.m1scr` and `.m1dbc` without
 regard to ASCII case. It skips Git metadata and stops at nested projects.
-When the project declares a script filename, that spelling identifies it in
-the trace. Duplicate script basenames that differ only in case are ambiguous
-and fail the load.
+A project can declare a script by basename or by a project-relative path
+using either slash style. Every path component must match a discovered file,
+ignoring ASCII case. Absolute paths, empty components, `.` and `..` are invalid.
+Script basenames must be unique across directories, ignoring ASCII case.
+Traces, call sites and coverage use the basename with its declared spelling.
 
 By default the loader follows linked sources and reports directory cycles.
 The CLI's `--strict-inputs` mode and the library's `Engine::load_strict`
