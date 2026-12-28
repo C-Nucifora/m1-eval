@@ -69,6 +69,30 @@ fn cli_delivers_frames_after_wire_time_and_keeps_intent_events_separate() {
 }
 
 #[test]
+fn exact_bit_times_deliver_on_the_grid_without_pulling_later_requests_forward() {
+    let mut f = file();
+    f.scenario.duration_s = 0.012;
+    // A two-byte standard frame takes 75 bits at 500 kbit/s, or 150 µs.
+    for (start, arrival) in [
+        (0.00885_f64.next_down(), 9),
+        (0.00885, 9),
+        (0.00885_f64.next_up(), 10),
+    ] {
+        let mut frame = rx(0, 0x123, false, start);
+        frame.bytes = vec![1, 2];
+        f.scenario.can.rx = vec![frame];
+        let trace = run(&f).unwrap();
+        let wire = trace.can_wire.iter().find(|w| w.id == 0x123).unwrap();
+        assert_eq!(wire.bits, 75);
+        assert_eq!(wire.end_s.total_cmp(&0.009), start.total_cmp(&0.00885));
+        assert_eq!(
+            trace.channels["Root.Bench.Arrival"][arrival],
+            Value::m1_unsigned(arrival as u32)
+        );
+    }
+}
+
+#[test]
 fn mixed_identifiers_arbitrate_by_prefix_and_each_bus_has_its_own_clock() {
     let mut f = file();
     f.simulation.buses.push(CanBus {

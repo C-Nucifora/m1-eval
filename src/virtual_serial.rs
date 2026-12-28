@@ -89,6 +89,12 @@ struct Injection {
     bytes: Vec<u8>,
 }
 
+struct DeviceReply {
+    delay_s: f64,
+    base_rate_hz: f64,
+    bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PortConfig {
     baud: i32,
@@ -132,7 +138,7 @@ impl HandleState {
 /// Fresh per-run state for deterministic virtual serial ports.
 pub(crate) struct VirtualSerial {
     injections: BTreeMap<i32, Vec<Injection>>,
-    devices: BTreeMap<i32, BTreeMap<Vec<u8>, crate::SerialDevice>>,
+    devices: BTreeMap<i32, BTreeMap<Vec<u8>, DeviceReply>>,
     ports: BTreeMap<i32, PortConfig>,
     handles: BTreeMap<u32, HandleState>,
     site_handles: BTreeMap<(CallSite, String), u32>,
@@ -197,6 +203,7 @@ impl VirtualSerial {
     pub(crate) fn configure_devices(
         &mut self,
         devices: &[crate::SerialDevice],
+        base_rate_hz: f64,
     ) -> Result<(), EvalError> {
         for device in devices {
             if device.port < 0 || !device.delay_s.is_finite() || device.delay_s < 0.0 {
@@ -215,11 +222,16 @@ impl VirtualSerial {
                     ));
                 }
             }
+            let reply = DeviceReply {
+                delay_s: device.delay_s,
+                base_rate_hz,
+                bytes: device.response.clone(),
+            };
             if self
                 .devices
                 .entry(device.port)
                 .or_default()
-                .insert(device.request.clone(), device.clone())
+                .insert(device.request.clone(), reply)
                 .is_some()
             {
                 return Err(serial_error(
@@ -534,7 +546,11 @@ impl VirtualSerial {
             .get(&port)
             .and_then(|devices| devices.get(&bytes))
         {
-            let time_s = call.time.elapsed_s + device.delay_s;
+            let time_s = crate::hardware::add_intervals(
+                device.delay_s,
+                call.time.base_tick,
+                device.base_rate_hz,
+            );
             if !time_s.is_finite() {
                 return Err(serial_error(method, "serial response time is not finite"));
             }
@@ -546,7 +562,7 @@ impl VirtualSerial {
                 position,
                 Injection {
                     time_s,
-                    bytes: device.response.clone(),
+                    bytes: device.bytes.clone(),
                 },
             );
         }

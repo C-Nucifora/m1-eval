@@ -157,6 +157,28 @@ fn delayed_serial_replies_use_the_existing_rx_order_and_model_only_matching_requ
 }
 
 #[test]
+fn serial_responses_keep_their_position_relative_to_grid_boundaries() {
+    let mut file = file();
+    file.scenario.duration_s = 0.3;
+    for (delay_s, first_tick) in [
+        (0.01_f64.next_down(), 1),
+        (0.01, 1),
+        (0.01_f64.next_up(), 2),
+    ] {
+        file.simulation.serial_devices[0].delay_s = delay_s;
+        let trace = run(&file).unwrap();
+        let received: Vec<_> = trace
+            .serial
+            .iter()
+            .filter(|e| e.direction == SerialDirection::Rx)
+            .map(|e| (e.time.base_tick, e.bytes.clone()))
+            .collect();
+        let expected: Vec<_> = (first_tick..30).map(|tick| (tick, vec![90])).collect();
+        assert_eq!(received, expected, "delay_s = {delay_s}");
+    }
+}
+
+#[test]
 fn simulation_targets_always_resolve_and_reject_invalid_models() {
     let invalid = |edit: fn(&mut ScenarioFile)| {
         let mut file = file();

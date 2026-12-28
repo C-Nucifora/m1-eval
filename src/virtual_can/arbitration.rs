@@ -121,7 +121,7 @@ impl Bus {
     }
 
     fn free_at(&self) -> f64 {
-        self.burst_start + self.burst_bits as f64 / f64::from(self.bitrate)
+        crate::hardware::add_intervals(self.burst_start, self.burst_bits, f64::from(self.bitrate))
     }
 
     fn next_request(&self) -> Option<(f64, CanTransferDirection)> {

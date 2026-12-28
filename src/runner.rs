@@ -513,7 +513,7 @@ fn tick_loop(
     // A virtual serial adapter is run-local state. Repeating the same scenario
     // starts with fresh ports, handles, cursors, and buffers.
     let mut serial = crate::virtual_serial::VirtualSerial::new(&scenario.serial)?;
-    serial.configure_devices(&options.simulation.serial_devices)?;
+    serial.configure_devices(&options.simulation.serial_devices, base_rate_hz)?;
     let mut can =
         crate::virtual_can::VirtualCan::new(&loaded.can, &scenario.can)?.on_grid(base_rate_hz);
 
