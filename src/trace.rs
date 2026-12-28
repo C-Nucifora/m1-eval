@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A column-oriented record of an evaluation run.
 #[derive(Debug, Clone, Default)]
 pub struct Trace {
+    pub(crate) debug: Option<Box<crate::debug::Recorder>>,
     /// The shared tick time axis, in seconds. One entry per tick.
     pub time: Vec<f64>,
     /// Channel value columns, keyed by canonical path. Runner-held columns are
@@ -239,6 +240,11 @@ impl Trace {
     /// An empty trace.
     pub fn new() -> Trace {
         Trace::default()
+    }
+
+    /// Execution-ordered debug events, or None if recording was disabled.
+    pub fn debug_events(&self) -> Option<&[crate::DebugEvent]> {
+        self.debug.as_ref().map(|debug| debug.events.as_slice())
     }
 
     /// Begin a new tick at time `t`: extend the time axis. Channel/expression
@@ -491,6 +497,11 @@ impl Trace {
             out.push(']');
         }
         if aligned {
+            if let Some(events) = self.debug_events() {
+                out.push_str(r#","debug":{"version":1,"events":"#);
+                out.push_str(&serde_json::to_string(events).expect("debug event JSON"));
+                out.push('}');
+            }
             out.push_str(r#","trace_version":2,"input_diagnostics":"#);
             out.push_str(&serde_json::to_string(&self.input_diagnostics).expect("string fields"));
             out.push_str(r#","channel_sources":{"#);
@@ -761,7 +772,7 @@ fn m1_scalar_json(value: M1Scalar) -> String {
 
 /// Render a [`Value`] as a JSON scalar. Numbers are bare; booleans `true`/`false`;
 /// enums and strings are JSON strings.
-fn value_json(v: &Value) -> String {
+pub(crate) fn value_json(v: &Value) -> String {
     match v {
         Value::Bool(b) => b.to_string(),
         Value::M1(value) => m1_scalar_json(*value),

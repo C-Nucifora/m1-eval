@@ -504,6 +504,9 @@ fn tick_loop(
     let mut env = Env::new();
     let mut state = StateStore::new();
     let mut trace = Trace::new();
+    if options.debug_trace {
+        trace.debug = Some(Box::default());
+    }
     if let Some(plan) = schedule_plan {
         trace.set_schedule_plan(plan.clone());
     }
@@ -597,6 +600,7 @@ fn tick_loop(
         // its provenance survives while startup channel/expression samples do
         // not create columns that are one element ahead of the periodic grid.
         let mut startup_trace = Trace::new();
+        startup_trace.debug = trace.debug.take();
         for (path, series) in &inputs {
             let value = crate::expr::coerce_for_channel(path, series.sample(0.0), &loaded.project)?;
             env.set(path.clone(), value);
@@ -640,6 +644,7 @@ fn tick_loop(
             exec_script_with_runtime(&root, &mut ctx, &mut runtime)
                 .map_err(|e| e.in_script(&sched.script.name, None))?;
         }
+        trace.debug = startup_trace.debug.take();
         startup_written.extend(startup_trace.channels.keys().cloned());
         trace
             .input_diagnostics
@@ -661,10 +666,16 @@ fn tick_loop(
         //    channel `.Set` applies — so script comparisons against member
         //    literals see a typed enum, not a bare number.
         for (path, series) in &inputs {
+            if let Some(debug) = trace.debug.as_deref_mut() {
+                debug.reseed(path);
+            }
             let value = crate::expr::coerce_for_channel(path, series.sample(t), &loaded.project)?;
             env.set(path.clone(), value);
         }
         for (path, series) in &overrides {
+            if let Some(debug) = trace.debug.as_deref_mut() {
+                debug.reseed(path);
+            }
             let value = crate::expr::coerce_for_channel(path, series.sample(t), &loaded.project)?;
             env.set(path.clone(), value);
         }
@@ -1372,6 +1383,9 @@ pub(crate) fn run_counterfactual_inner(
     let scope_group = cone.first().and_then(|s| s.group.as_deref());
     let scope_fn = cone.first().and_then(|s| s.fn_symbol.as_deref());
     let mut trace = Trace::new();
+    if options.debug_trace {
+        trace.debug = Some(Box::default());
+    }
     let scope = InputScope {
         loaded,
         group: scope_group,
@@ -1452,6 +1466,9 @@ pub(crate) fn run_counterfactual_inner(
         //    one landing on an enum-typed channel is coerced to the member with
         //    that declared value, exactly as scenario inputs and `.Set` are.
         for (path, series) in &log_inputs {
+            if let Some(debug) = trace.debug.as_deref_mut() {
+                debug.reseed(path);
+            }
             let value = crate::expr::coerce_for_channel(path, series.sample(t), &loaded.project)?;
             env.set(path.clone(), value);
         }
@@ -1533,6 +1550,9 @@ pub(crate) fn run_counterfactual_inner(
         trace.serial.extend(override_trace.serial);
         trace.can.extend(override_trace.can);
         for (path, value) in pending {
+            if let Some(debug) = trace.debug.as_deref_mut() {
+                debug.reseed(&path);
+            }
             let value = crate::expr::coerce_for_channel(&path, value, &loaded.project)?;
             env.set(path, value);
         }

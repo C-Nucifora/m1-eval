@@ -273,8 +273,8 @@ trace also marks those channels externally driven. Tier-3 stubs,
 absent-calibration parameter defaults, and the opt-in table fallback are marked
 externally driven, but they are not part of that `allow_default_inputs` stderr
 summary. With that opt-in, `.Lookup()` and `.Get()` return the externally-driven
-float value `0.0` and add the table path to `Trace::external`; the fallback is
-not added to `Trace::defaulted`. Without the opt-in, missing table calibration
+float value `0.0` and add the table path to `Trace::external` and
+`Trace::defaulted`. Without the opt-in, missing table calibration
 remains a fail-loud `MissingCalibration` error.
 
 ```sh
@@ -311,6 +311,10 @@ m1-eval \
 ```
 
 `--project` defaults to the nearest `Project.m1prj` upward (or `$M1_PROJECT`).
+Use `--strict-inputs` in CI to check input names before executing a script.
+`--trace-format aligned` preserves missing ticks and labels every sample's
+source. Use [`--debug-trace`](docs/debug-trace.md) to inspect the calculations,
+branches and stored state behind a value. Keep these traces private.
 See [`docs/cli.md`](docs/cli.md) for the full flag list, scenario format, and
 exit-code contract. [`docs/conformance.md`](docs/conformance.md) defines the
 golden-vector schema and the M1 Sim capture procedure.

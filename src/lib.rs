@@ -33,6 +33,9 @@ pub use hardware::{
     HardwareValueSource, ResolvedReceiver,
 };
 
+mod debug;
+pub use debug::DebugEvent;
+
 mod inputs;
 pub use inputs::{InputBinding, InputDiagnostics, RunOptions};
 

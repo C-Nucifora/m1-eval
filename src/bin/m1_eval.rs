@@ -147,6 +147,11 @@ struct Args {
     #[arg(long, value_enum, conflicts_with_all=["coverage","conformance"])]
     trace_format: Option<TraceFormat>,
 
+    /// Include execution-ordered reads, writes, decisions, operator state and
+    /// expression dependencies. Implies aligned JSON. Can include project data.
+    #[arg(long, conflicts_with_all = ["coverage", "conformance"])]
+    debug_trace: bool,
+
     /// Where to write the trace. Format is inferred from the extension
     /// (.json or .csv); without --out the trace prints to stdout as JSON.
     #[arg(long)]
@@ -385,6 +390,17 @@ fn main() {
         return;
     }
 
+    if args.debug_trace
+        && (args.trace_format == Some(TraceFormat::Legacy)
+            || args
+                .out
+                .as_deref()
+                .is_some_and(|path| format_for(path) == OutFormat::Csv))
+    {
+        eprintln!("m1-eval: --debug-trace requires aligned JSON output");
+        process::exit(2);
+    }
+
     if !args.conformance.is_empty() {
         let options = ConformanceOptions {
             require_m1_sim_capture: args.require_m1_sim_capture,
@@ -464,9 +480,10 @@ fn main() {
         });
     engine.set_run_options(RunOptions {
         strict_inputs: args.strict_inputs,
+        debug_trace: args.debug_trace,
         set_inputs,
     });
-    let aligned = args.trace_format == Some(TraceFormat::Aligned);
+    let aligned = args.debug_trace || args.trace_format == Some(TraceFormat::Aligned);
 
     // Coverage report (static analysis), if requested.
     if args.coverage {

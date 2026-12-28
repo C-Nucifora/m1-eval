@@ -12,6 +12,8 @@ use std::collections::{BTreeSet, HashMap};
 pub struct RunOptions {
     /// Reject unknown, non-value and duplicate targets in a scenario.
     pub strict_inputs: bool,
+    /// Record per-expression values, branches and data dependencies.
+    pub debug_trace: bool,
     /// Last layer of explicit input replacements. Targets must always resolve.
     pub set_inputs: Vec<InputSeries>,
 }

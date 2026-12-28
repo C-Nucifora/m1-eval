@@ -31,6 +31,7 @@
 //! `Root.Demo.Output` all address the same store slot. Identifier paths may
 //! contain spaces; we only ever split on `.`.
 
+use crate::debug::{self, Slot};
 use crate::error::EvalError;
 use crate::expr::{self, EvalCtx, EvalRuntime, eval_with_runtime};
 use crate::ident::{Target, classify};
@@ -111,12 +112,27 @@ pub(crate) fn exec_script_with_runtime(
     if let Some(coverage) = &mut runtime.coverage {
         coverage.enter_script(ctx.script_name);
     }
-    for child in root.children() {
-        if is_statement(child.kind()) {
-            exec_with_runtime(&child, ctx, runtime)?;
-        }
+    if let Some(debug) = ctx
+        .trace
+        .as_deref_mut()
+        .and_then(|trace| trace.debug.as_deref_mut())
+    {
+        let params = ctx
+            .fn_symbol
+            .and_then(|name| ctx.project.symbols().get(name))
+            .and_then(|s| s.in_params.as_deref())
+            .unwrap_or_default();
+        debug.enter_script(params.iter().map(|(name, _)| format!("In.{name}")));
     }
-    Ok(())
+    let result = root
+        .children()
+        .into_iter()
+        .filter(|child| is_statement(child.kind()))
+        .try_for_each(|child| exec_with_runtime(&child, ctx, runtime));
+    if let Some(debug) = debug::get(ctx) {
+        debug.leave_script();
+    }
+    result
 }
 
 /// Whether a node kind is one of the executable statement forms (so the script
@@ -172,6 +188,20 @@ fn exec_assignment(
     };
 
     write_dest(&dest, final_value, ctx)?;
+    let slot = match &dest {
+        Dest::Channel(name) => Slot::Channel(name),
+        Dest::Local(name) => Slot::Local(name),
+        Dest::Static { fn_symbol, var } => Slot::Static(fn_symbol, var),
+        Dest::Out => Slot::Local("Out"),
+    };
+    debug::assignment(
+        &target,
+        ctx,
+        runtime,
+        slot,
+        true,
+        m1_core::is_compound_assign(op.kind()),
+    );
     Ok(())
 }
 
@@ -465,10 +495,23 @@ fn exec_if(node: &Node, ctx: &mut EvalCtx, runtime: &mut EvalRuntime<'_>) -> Res
     if let Some(coverage) = &mut runtime.coverage {
         coverage.record(ctx, node, take_consequence, &runtime.expansions)?;
     }
-    if take_consequence {
-        return exec_with_runtime(&consequence, ctx, runtime);
+    debug::decision(&cond, ctx, runtime, "if", take_consequence, None);
+    let result = if take_consequence {
+        exec_with_runtime(&consequence, ctx, runtime)
+    } else {
+        exec_else(node, ctx, runtime)
+    };
+    if let Some(debug) = debug::get(ctx) {
+        debug.leave_decision();
     }
+    result
+}
 
+fn exec_else(
+    node: &Node,
+    ctx: &mut EvalCtx,
+    runtime: &mut EvalRuntime<'_>,
+) -> Result<(), EvalError> {
     // No `else if` matched the boolean: run the else clause if present.
     if let Some(else_clause) = node
         .children()
@@ -502,6 +545,7 @@ fn exec_when(
         .child_by_field(Field::Subject)
         .ok_or_else(|| shape_err(node, "when subject"))?;
     let subject = eval_with_runtime(&subject_node, ctx, runtime)?;
+    let subject_event = debug::get(ctx).and_then(|debug| debug.last());
 
     for clause in node.children() {
         if clause.kind() != Kind::IsClause {
@@ -514,11 +558,17 @@ fn exec_when(
         if let Some(coverage) = &mut runtime.coverage {
             coverage.record(ctx, &clause, matched, &runtime.expansions)?;
         }
+        debug::decision(&state, ctx, runtime, "is", matched, subject_event);
+        let result = if matched && let Some(body) = clause.child_by_field(Field::Body) {
+            exec_with_runtime(&body, ctx, runtime)
+        } else {
+            Ok(())
+        };
+        if let Some(debug) = debug::get(ctx) {
+            debug.leave_decision();
+        }
         if matched {
-            if let Some(body) = clause.child_by_field(Field::Body) {
-                return exec_with_runtime(&body, ctx, runtime);
-            }
-            return Ok(());
+            return result;
         }
     }
     Ok(())
@@ -751,6 +801,14 @@ fn exec_local_declaration(
             };
             let fn_symbol = ctx.fn_symbol.unwrap().to_string();
             ctx.env.set_static(&fn_symbol, &var, init);
+            debug::assignment(
+                &name_node,
+                ctx,
+                runtime,
+                Slot::Static(&fn_symbol, &var),
+                node.child_by_field(Field::Value).is_some(),
+                false,
+            );
         }
         return Ok(());
     }
@@ -761,6 +819,14 @@ fn exec_local_declaration(
         None => default_for(declared),
     };
     ctx.env.set_local(var, value);
+    debug::assignment(
+        &name_node,
+        ctx,
+        runtime,
+        Slot::Local(name_node.text().trim()),
+        node.child_by_field(Field::Value).is_some(),
+        false,
+    );
     Ok(())
 }
 

@@ -12,7 +12,7 @@ m1-eval [--project P] [--config C]
         [--log L.csv|L.ld [--override CH=expr]... [--diff diff.json|diff.csv]
                           [--out trace.json|trace.csv]]
         [--strict-inputs] [--set-input PATH=JSON]...
-        [--trace-format legacy|aligned] [--coverage]
+        [--trace-format legacy|aligned] [--debug-trace] [--coverage]
         [--execution-coverage decisions.json]
 m1-eval extract --log L.csv|L.ld --channel NAME [--channel NAME]...
         --start SECONDS --end SECONDS --rate-hz HZ --out scenario.json
@@ -37,6 +37,7 @@ m1-eval --conformance FIXTURE [--conformance FIXTURE]...
 | `--strict-inputs` | Reject unresolved targets, symbols without a scalar value and duplicate aliases in the same input layer before running any script. |
 | `--set-input PATH=JSON` | Replace a scenario input for this run. Repeat for different paths. Each path must resolve. |
 | `--trace-format legacy` or `--trace-format aligned` | Select the JSON layout. The default is `legacy`. CSV always uses exact tick positions. |
+| `--debug-trace` | Add [execution history](debug-trace.md) to aligned JSON. Works with scenarios and log replay. |
 | `--out <PATH>` | Where to write the trace. Format follows the extension: `.csv` writes CSV, anything else (including `.json`) writes JSON. Without `--out`, the trace prints to stdout as JSON. |
 | `--log <PATH>` | Counterfactual replay: a recorded MoTeC log held as ground truth (`.csv`, or `.ld` with `--features ld`). Triggers a counterfactual run instead of a scenario run. |
 | `--override <CH=expr>` | Pin a logged channel to a constant or expression for the counterfactual run, recomputing only its downstream cone. Repeatable (override several channels). Requires `--log`. |
