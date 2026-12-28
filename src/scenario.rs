@@ -129,6 +129,38 @@ impl InputKind {
 }
 
 impl InputSeries {
+    /// Parse an editor or CLI replacement without writing the scenario.
+    /// A JSON scalar/typed number is constant. An object with a single
+    /// `series` field follows the scenario keyframe rules.
+    pub fn from_assignment(text: &str) -> Result<Self, EvalError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keyframes {
+            series: Vec<(f64, RawValue)>,
+        }
+        let invalid = || EvalError::TypeError {
+            detail: "expected PATH=JSON_VALUE or PATH={\"series\":[[time,value],...]}".into(),
+        };
+        let (channel, body) = text.split_once('=').ok_or_else(invalid)?;
+        let channel = channel.trim();
+        if channel.is_empty() {
+            return Err(invalid());
+        }
+        let kind = match serde_json::from_str::<Keyframes>(body) {
+            Ok(points) => raw_kind("set_input", channel, None, Some(points.series))?,
+            Err(_) => raw_kind(
+                "set_input",
+                channel,
+                Some(serde_json::from_str(body).map_err(|_| invalid())?),
+                None,
+            )?,
+        };
+        Ok(Self {
+            channel: channel.into(),
+            kind,
+        })
+    }
+
     /// Sample this input at tick time `t` (seconds) — see [`InputKind::sample`].
     pub fn sample(&self, t: f64) -> Value {
         self.kind.sample(t)

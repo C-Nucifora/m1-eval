@@ -23,10 +23,10 @@
 //! (repeatable) replaces channels, only their downstream cone recomputes, and
 //! `--diff` writes the per-channel logged-vs-counterfactual delta.
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use m1_eval::{
-    ConformanceOptions, Engine, EvalError, ExecutionCoverage, RunMode, Scenario,
-    run_conformance_suite,
+    ConformanceOptions, Engine, EvalError, ExecutionCoverage, InputSeries, RunMode, RunOptions,
+    Scenario, run_conformance_suite,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -127,6 +127,26 @@ struct Args {
     #[arg(long)]
     allow_default_inputs: bool,
 
+    /// Reject unknown scenario inputs, overrides and initial values. Log
+    /// replay validates overrides and permits unrelated telemetry columns.
+    #[arg(long, conflicts_with = "conformance")]
+    strict_inputs: bool,
+
+    /// Replace a scenario input for one run. Repeat PATH=JSON_VALUE or
+    /// PATH={"series":[[seconds,value],...]}. No file is modified.
+    #[arg(
+        long,
+        value_name = "PATH=JSON",
+        requires = "scenario",
+        conflicts_with = "log"
+    )]
+    set_input: Vec<String>,
+
+    /// JSON output shape. Aligned traces contain one entry per base tick
+    /// and include source and input diagnostics. CSV is always aligned.
+    #[arg(long, value_enum, conflicts_with_all=["coverage","conformance"])]
+    trace_format: Option<TraceFormat>,
+
     /// Where to write the trace. Format is inferred from the extension
     /// (.json or .csv); without --out the trace prints to stdout as JSON.
     #[arg(long)]
@@ -157,6 +177,12 @@ struct Args {
     /// delta). Format inferred from the extension (.json or .csv). Requires --log.
     #[arg(long, requires = "log")]
     diff: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum TraceFormat {
+    Legacy,
+    Aligned,
 }
 
 /// The output format for a written trace, inferred from the `--out` extension.
@@ -302,7 +328,15 @@ fn emit(
     out: Option<&Path>,
     diff: Option<(&Path, &m1_eval::Diff)>,
     report: Option<(&Path, ExecutionCoverage)>,
+    aligned: bool,
 ) {
+    let json = || {
+        if aligned {
+            trace.to_aligned_json()
+        } else {
+            trace.to_json()
+        }
+    };
     if let Some((path, counts)) = &report
         && let Err(error) = write_report(path, counts, [out, diff.map(|(path, _)| path)])
     {
@@ -322,12 +356,12 @@ fn emit(
         write(
             path,
             match format_for(path) {
-                OutFormat::Json => trace.to_json(),
+                OutFormat::Json => json(),
                 OutFormat::Csv => trace.to_csv(),
             },
         );
     } else {
-        println!("{}", trace.to_json());
+        println!("{}", json());
     }
     if let Some((path, changes)) = diff {
         write(
@@ -419,6 +453,21 @@ fn main() {
         }
     };
 
+    let set_inputs = args
+        .set_input
+        .iter()
+        .map(|text| InputSeries::from_assignment(text))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|err| {
+            eprintln!("m1-eval: --set-input: {err}");
+            process::exit(2);
+        });
+    engine.set_run_options(RunOptions {
+        strict_inputs: args.strict_inputs,
+        set_inputs,
+    });
+    let aligned = args.trace_format == Some(TraceFormat::Aligned);
+
     // Coverage report (static analysis), if requested.
     if args.coverage {
         print!("{}", engine.coverage().render());
@@ -447,6 +496,7 @@ fn main() {
             args.out.as_deref(),
             args.diff.as_deref().map(|p| (p, &cf.diff)),
             report,
+            aligned,
         );
         return;
     }
@@ -491,6 +541,6 @@ fn main() {
             }
         }
 
-        emit(&trace, args.out.as_deref(), None, report);
+        emit(&trace, args.out.as_deref(), None, report, aligned);
     }
 }

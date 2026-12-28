@@ -500,6 +500,7 @@ fn read_symbol_inner(
                 ctx.project,
             );
             if let Some(trace) = ctx.trace.as_deref_mut() {
+                trace.input_diagnostics.defaulted.insert(canon.to_owned());
                 trace.mark_external(canon);
             }
             Ok(default)
@@ -548,6 +549,7 @@ fn read_symbol_inner(
                 ctx.project,
             );
             if let Some(trace) = ctx.trace.as_deref_mut() {
+                trace.input_diagnostics.defaulted.insert(canon.to_owned());
                 trace.mark_external(canon);
             }
             Ok(default)
@@ -743,7 +745,7 @@ fn project_constant_value(symbol: &Symbol, project: &Project) -> Result<Option<V
     Ok(Some(value))
 }
 
-fn has_determinate_default(symbol: &Symbol) -> bool {
+pub(crate) fn has_determinate_default(symbol: &Symbol) -> bool {
     symbol.value_type.is_known()
         || symbol.declared_type.as_deref().is_some_and(|declared| {
             is_fixed_point_type(declared) || declared.eq_ignore_ascii_case("string")

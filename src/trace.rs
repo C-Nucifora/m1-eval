@@ -63,6 +63,8 @@ pub struct Trace {
     /// channel path. Metadata only (not part of the JSON/CSV trace body): the
     /// honest record of every value the run GUESSED rather than computed.
     pub defaulted: BTreeMap<String, DefaultedInput>,
+    /// Scenario bindings and all observed substitutions, including unseeded parameters.
+    pub input_diagnostics: crate::InputDiagnostics,
     /// Structured source records for hardware-backed call sites. A set keeps
     /// repeated ticks compact while retaining every route a site used.
     pub hardware: BTreeSet<HardwareProvenance>,
@@ -90,6 +92,7 @@ pub struct Trace {
 struct ChannelTick {
     value: Value,
     external: bool,
+    held: bool,
 }
 
 /// Direction of one observable virtual serial transfer.
@@ -250,13 +253,13 @@ impl Trace {
     /// seen mid-run remains sparse in the public compatibility column; exact
     /// consumers use [`Self::channel_sample_at_tick`].
     pub fn record_channel(&mut self, path: impl Into<String>, value: Value) {
-        self.record_channel_tick(path.into(), value, false);
+        self.record_channel_tick(path.into(), value, false, false);
     }
 
     /// Record an externally supplied channel value for the current tick.
     pub(crate) fn record_external_channel(&mut self, path: impl Into<String>, value: Value) {
         let path = path.into();
-        self.record_channel_tick(path.clone(), value, true);
+        self.record_channel_tick(path.clone(), value, true, false);
         self.mark_external(path);
     }
 
@@ -274,10 +277,10 @@ impl Trace {
                     .map(|(_, sample)| sample.external)
             })
             .unwrap_or_else(|| self.external.contains(&path));
-        self.record_channel_tick(path, value, external);
+        self.record_channel_tick(path, value, external, true);
     }
 
-    fn record_channel_tick(&mut self, path: String, value: Value, external: bool) {
+    fn record_channel_tick(&mut self, path: String, value: Value, external: bool, held: bool) {
         let Some(tick) = self.time.len().checked_sub(1) else {
             // Direct evaluator unit harnesses can record without opening a tick.
             self.channels.entry(path).or_default().push(value);
@@ -292,6 +295,7 @@ impl Trace {
                 ChannelTick {
                     value: value.clone(),
                     external,
+                    held,
                 },
             )
             .is_some();
@@ -374,8 +378,10 @@ impl Trace {
     /// Record a default-substituted input (first reader wins — later reads of
     /// the same channel do not overwrite the original report).
     pub fn mark_defaulted(&mut self, path: impl Into<String>, value: Value, reader: &str) {
+        let path = path.into();
+        self.input_diagnostics.defaulted.insert(path.clone());
         self.defaulted
-            .entry(path.into())
+            .entry(path)
             .or_insert_with(|| DefaultedInput {
                 value,
                 first_reader: reader.to_string(),
@@ -434,6 +440,16 @@ impl Trace {
     /// NaN and positive or negative infinity are written as `null`. Deterministic
     /// ordering comes from the `BTreeMap` and `BTreeSet` fields.
     pub fn to_json(&self) -> String {
+        self.render_json(false)
+    }
+
+    /// Version 2 trace. Missing samples are JSON null, accompanied by a null
+    /// source. A nonfinite numerical value has a source even when encoded as null.
+    pub fn to_aligned_json(&self) -> String {
+        self.render_json(true)
+    }
+
+    fn render_json(&self, aligned: bool) -> String {
         let mut out = String::from("{\"time\":[");
         out.push_str(&join(self.time.iter().map(|t| f64_json(*t))));
         out.push_str("],\"channels\":{");
@@ -446,7 +462,14 @@ impl Trace {
             out.push_str(&json_string(path));
             out.push(':');
             out.push('[');
-            out.push_str(&join(col.iter().map(value_json)));
+            if aligned {
+                out.push_str(&join((0..self.time.len()).map(|tick| {
+                    self.channel_value_at_tick(path, tick)
+                        .map_or_else(|| "null".to_string(), value_json)
+                })));
+            } else {
+                out.push_str(&join(col.iter().map(value_json)));
+            }
             out.push(']');
         }
         out.push_str("},\"external\":[");
@@ -466,6 +489,36 @@ impl Trace {
                 self.schedule_executions.iter().map(schedule_execution_json),
             ));
             out.push(']');
+        }
+        if aligned {
+            out.push_str(r#","trace_version":2,"input_diagnostics":"#);
+            out.push_str(&serde_json::to_string(&self.input_diagnostics).expect("string fields"));
+            out.push_str(r#","channel_sources":{"#);
+            for (index, path) in self.channels.keys().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&json_string(path));
+                out.push_str(":[");
+                for tick in 0..self.time.len() {
+                    if tick > 0 {
+                        out.push(',');
+                    }
+                    let sample = self.channel_ticks.get(path).and_then(|s| s.get(&tick));
+                    let source = match sample.map(|s| (s.external, s.held)) {
+                        Some((true, true)) => r#""held_external""#,
+                        Some((false, true)) => r#""held""#,
+                        Some((true, false)) => r#""external""#,
+                        Some((false, false)) => r#""computed""#,
+                        None if self.channel_value_at_tick(path, tick).is_none() => "null",
+                        None if self.external.contains(path) => r#""external""#,
+                        None => r#""computed""#,
+                    };
+                    out.push_str(source);
+                }
+                out.push(']');
+            }
+            out.push('}');
         }
         out.push('}');
         out
@@ -487,7 +540,7 @@ impl Trace {
             out.push_str(&f64_text(*t));
             for p in &paths {
                 out.push(',');
-                if let Some(v) = self.channels.get(*p).and_then(|c| c.get(i)) {
+                if let Some(v) = self.channel_value_at_tick(p, i) {
                     out.push_str(&csv_field(&value_csv(v)));
                 }
             }
@@ -727,20 +780,9 @@ fn value_csv(v: &Value) -> String {
     }
 }
 
-/// Quote a JSON string with the minimal escapes we need (quote and backslash).
+/// Use JSON escaping for control characters in strings and filenames too.
 fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    serde_json::to_string(s).expect("strings are JSON values")
 }
 
 /// Quote a CSV field if it contains a comma, quote, or newline (RFC-4180 style).

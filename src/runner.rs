@@ -47,6 +47,7 @@ use crate::execution_coverage::Tracker;
 use crate::expr::{EvalCtx, EvalRuntime};
 use crate::hardware::{EvalTime, HardwareAdapter};
 use crate::ident::{Target, classify};
+use crate::inputs::{InputScope, RunOptions};
 use crate::loader::Loaded;
 use crate::log::Log;
 use crate::scenario::{InitialValue, InputSeries, IoSeries, RunMode, Scenario};
@@ -70,6 +71,12 @@ struct Scheduled<'a> {
     fn_symbol: Option<String>,
 }
 
+struct RunContext<'a, 'b, 'c> {
+    hardware: Option<&'a mut dyn HardwareAdapter>,
+    coverage: Option<&'b mut Tracker>,
+    options: &'c RunOptions,
+}
+
 /// Run a scenario against a loaded project, producing a [`Trace`].
 ///
 /// Dispatches on the scenario's [`RunMode`]: a single function or a target
@@ -77,7 +84,7 @@ struct Scheduled<'a> {
 /// input, or any evaluation error aborts the run rather than producing a
 /// partially-guessed trace.
 pub fn run(loaded: &Loaded, scenario: &Scenario) -> Result<Trace, EvalError> {
-    run_inner(loaded, scenario, None, None)
+    run_inner(loaded, scenario, None, None, &RunOptions::default())
 }
 
 /// Run a scenario with a typed external hardware adapter.
@@ -90,7 +97,13 @@ pub fn run_with_adapter(
     scenario: &Scenario,
     hardware: &mut dyn HardwareAdapter,
 ) -> Result<Trace, EvalError> {
-    run_inner(loaded, scenario, Some(hardware), None)
+    run_inner(
+        loaded,
+        scenario,
+        Some(hardware),
+        None,
+        &RunOptions::default(),
+    )
 }
 
 pub(crate) fn run_inner(
@@ -98,7 +111,13 @@ pub(crate) fn run_inner(
     scenario: &Scenario,
     hardware: Option<&mut dyn HardwareAdapter>,
     coverage: Option<&mut Tracker>,
+    options: &RunOptions,
 ) -> Result<Trace, EvalError> {
+    let run = RunContext {
+        hardware,
+        coverage,
+        options,
+    };
     match &scenario.mode {
         RunMode::Function(name) => {
             // A single function has no schedule rate of its own; it runs every
@@ -111,7 +130,7 @@ pub(crate) fn run_inner(
                 sched: scheduled,
                 rate_hz: base,
             }];
-            tick_loop(loaded, scenario, &rated, base, None, hardware, coverage)
+            tick_loop(loaded, scenario, &rated, base, None, run)
         }
         RunMode::Cone(target) => {
             let base = require_base_rate(scenario)?;
@@ -123,7 +142,7 @@ pub(crate) fn run_inner(
                     rate_hz: base,
                 })
                 .collect();
-            tick_loop(loaded, scenario, &rated, base, None, hardware, coverage)
+            tick_loop(loaded, scenario, &rated, base, None, run)
         }
         RunMode::WholeProject => {
             // Plan every periodic function once, then drive the rate-gated tick
@@ -131,15 +150,7 @@ pub(crate) fn run_inner(
             // rate divisor, with its own period as `dt`.
             let (plan, ordered) = build_whole_project_schedule(loaded)?;
             let base = resolve_base_rate(scenario, &ordered)?;
-            tick_loop(
-                loaded,
-                scenario,
-                &ordered,
-                base,
-                Some(&plan),
-                hardware,
-                coverage,
-            )
+            tick_loop(loaded, scenario, &ordered, base, Some(&plan), run)
         }
     }
 }
@@ -455,9 +466,13 @@ fn tick_loop(
     schedule: &[ScheduledRated],
     base_rate_hz: f64,
     schedule_plan: Option<&SchedulePlan>,
-    mut hardware: Option<&mut dyn HardwareAdapter>,
-    mut coverage: Option<&mut Tracker>,
+    run: RunContext<'_, '_, '_>,
 ) -> Result<Trace, EvalError> {
+    let RunContext {
+        mut hardware,
+        mut coverage,
+        options,
+    } = run;
     validate_tick_grid(scenario.duration_s, base_rate_hz)?;
     let ticks = tick_count(scenario.duration_s, base_rate_hz);
 
@@ -525,10 +540,41 @@ fn tick_loop(
     // group only affects relative names, and inputs are normally absolute).
     let scope_group = schedule.first().and_then(|s| s.sched.group.as_deref());
     let scope_fn = schedule.first().and_then(|s| s.sched.fn_symbol.as_deref());
-    let inputs = canonicalise(&scenario.inputs, loaded, scope_group, scope_fn);
-    let overrides = canonicalise(&scenario.overrides, loaded, scope_group, scope_fn);
-    let initial_state =
-        canonicalise_initial(&scenario.initial_state, loaded, scope_group, scope_fn);
+    let scope = InputScope {
+        loaded,
+        group: scope_group,
+        function: scope_fn,
+    };
+    let diagnostics = &mut trace.input_diagnostics;
+    let inputs = scope.bind(
+        diagnostics,
+        "input",
+        &scenario.inputs,
+        |s| &s.channel,
+        options.strict_inputs,
+    )?;
+    let mut overrides = scope.bind(
+        diagnostics,
+        "override",
+        &scenario.overrides,
+        |s| &s.channel,
+        options.strict_inputs,
+    )?;
+    let initial_state = scope.bind(
+        diagnostics,
+        "initial_state",
+        &scenario.initial_state,
+        |s| &s.channel,
+        options.strict_inputs,
+    )?;
+    let replacements = scope.bind(
+        diagnostics,
+        "set_input",
+        &options.set_inputs,
+        |s| &s.channel,
+        true,
+    )?;
+    overrides.extend(replacements);
 
     // Initial state is a one-time seed. It is present for On-Startup code and
     // the first periodic tick, but unlike a scenario input it is not written
@@ -595,6 +641,10 @@ fn tick_loop(
                 .map_err(|e| e.in_script(&sched.script.name, None))?;
         }
         startup_written.extend(startup_trace.channels.keys().cloned());
+        trace
+            .input_diagnostics
+            .defaulted
+            .extend(startup_trace.input_diagnostics.defaulted);
         trace.defaulted.extend(startup_trace.defaulted);
         trace.external.extend(startup_trace.external);
         trace.hardware.extend(startup_trace.hardware);
@@ -957,57 +1007,6 @@ fn tick_count(duration_s: f64, base_rate_hz: f64) -> usize {
     if n <= 0.0 { 0 } else { n as usize }
 }
 
-/// Canonicalise each scenario [`InputSeries`] channel to its project-symbol path
-/// so `Speed` and `Root.Demo.Speed` seed the same value-store key. A channel that
-/// does not resolve to a project symbol is kept verbatim, so nothing is silently
-/// dropped.
-fn canonicalise<'a>(
-    series: &'a [InputSeries],
-    loaded: &Loaded,
-    group: Option<&str>,
-    fn_symbol: Option<&str>,
-) -> Vec<(String, &'a InputSeries)> {
-    let no_locals = HashMap::new();
-    series
-        .iter()
-        .map(|s| {
-            let canon = canonical_channel(&s.channel, loaded, group, fn_symbol, &no_locals);
-            (canon, s)
-        })
-        .collect()
-}
-
-/// Canonicalise one-time initial-state entries with the same path rules used by
-/// continuously-driven inputs.
-fn canonicalise_initial<'a>(
-    values: &'a [InitialValue],
-    loaded: &Loaded,
-    group: Option<&str>,
-    fn_symbol: Option<&str>,
-) -> Vec<(String, &'a InitialValue)> {
-    let no_locals = HashMap::new();
-    values
-        .iter()
-        .map(|value| {
-            let canon = canonical_channel(&value.channel, loaded, group, fn_symbol, &no_locals);
-            (canon, value)
-        })
-        .collect()
-}
-
-fn canonical_channel(
-    channel: &str,
-    loaded: &Loaded,
-    group: Option<&str>,
-    fn_symbol: Option<&str>,
-    no_locals: &HashMap<String, Value>,
-) -> String {
-    match classify(channel, group, fn_symbol, &loaded.project, no_locals) {
-        Target::Symbol(path) => path,
-        _ => channel.to_string(),
-    }
-}
-
 /// Resolve a function-mode target name to its scheduled function. The name may be
 /// a script basename (`Demo.Update.m1scr`), the `Foo.Update` stem, or the
 /// canonical `Root.Foo.Update` symbol path.
@@ -1288,7 +1287,15 @@ pub fn run_counterfactual(
     overrides: &[Override],
     cfg: &CounterfactualCfg,
 ) -> Result<Trace, EvalError> {
-    run_counterfactual_inner(loaded, log, overrides, cfg, None, None)
+    run_counterfactual_inner(
+        loaded,
+        log,
+        overrides,
+        cfg,
+        None,
+        None,
+        &RunOptions::default(),
+    )
 }
 
 /// Replay a counterfactual run with a typed external hardware adapter.
@@ -1299,7 +1306,15 @@ pub fn run_counterfactual_with_adapter(
     cfg: &CounterfactualCfg,
     hardware: &mut dyn HardwareAdapter,
 ) -> Result<Trace, EvalError> {
-    run_counterfactual_inner(loaded, log, overrides, cfg, Some(hardware), None)
+    run_counterfactual_inner(
+        loaded,
+        log,
+        overrides,
+        cfg,
+        Some(hardware),
+        None,
+        &RunOptions::default(),
+    )
 }
 
 pub(crate) fn run_counterfactual_inner(
@@ -1309,6 +1324,7 @@ pub(crate) fn run_counterfactual_inner(
     cfg: &CounterfactualCfg,
     mut hardware: Option<&mut dyn HardwareAdapter>,
     mut coverage: Option<&mut Tracker>,
+    options: &RunOptions,
 ) -> Result<Trace, EvalError> {
     if !cfg.base_rate_hz.is_finite() || cfg.base_rate_hz <= 0.0 {
         return Err(EvalError::UnsupportedConstruct {
@@ -1355,7 +1371,27 @@ pub(crate) fn run_counterfactual_inner(
     // one value-store key — the same canonicalisation the tick loop applies.
     let scope_group = cone.first().and_then(|s| s.group.as_deref());
     let scope_fn = cone.first().and_then(|s| s.fn_symbol.as_deref());
-    let log_inputs = canonicalise(&log.channels, loaded, scope_group, scope_fn);
+    let mut trace = Trace::new();
+    let scope = InputScope {
+        loaded,
+        group: scope_group,
+        function: scope_fn,
+    };
+    // Logs may contain unrelated telemetry. Validate only deliberate overrides.
+    let log_inputs = scope.bind(
+        &mut trace.input_diagnostics,
+        "log",
+        &log.channels,
+        |s| &s.channel,
+        false,
+    )?;
+    scope.bind(
+        &mut trace.input_diagnostics,
+        "override",
+        overrides,
+        Override::channel,
+        options.strict_inputs,
+    )?;
     let prepared = prepare_overrides(overrides, loaded, scope_group, scope_fn)?;
 
     // The union of channels the cone writes, so a cone function that does not run
@@ -1400,7 +1436,6 @@ pub(crate) fn run_counterfactual_inner(
     let ticks = tick_count(duration_s, base_rate_hz);
     let mut env = Env::new();
     let mut state = StateStore::new();
-    let mut trace = Trace::new();
     let mut serial = crate::virtual_serial::VirtualSerial::empty();
     let mut can =
         crate::virtual_can::VirtualCan::new(&loaded.can, &crate::scenario::CanScenario::default())?;
@@ -1489,6 +1524,10 @@ pub(crate) fn run_counterfactual_inner(
             };
             pending.push((ov.channel().to_string(), value));
         }
+        trace
+            .input_diagnostics
+            .defaulted
+            .extend(override_trace.input_diagnostics.defaulted);
         trace.external.extend(override_trace.external);
         trace.hardware.extend(override_trace.hardware);
         trace.serial.extend(override_trace.serial);
@@ -3394,7 +3433,19 @@ base_rate_hz = 100.0
 
         // The changed-channel set is empty: the counterfactual trace equals the log
         // sampled on the same grid, so no channel moved.
-        let log_inputs = canonicalise(&log.channels, &loaded, None, None);
+        let log_inputs = InputScope {
+            loaded: &loaded,
+            group: None,
+            function: None,
+        }
+        .bind(
+            &mut Default::default(),
+            "log",
+            &log.channels,
+            |s| &s.channel,
+            false,
+        )
+        .unwrap();
         for (path, series) in &log_inputs {
             let cf = floats(&trace, path);
             for (i, value) in cf.iter().enumerate() {

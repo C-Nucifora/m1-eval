@@ -33,6 +33,9 @@ pub use hardware::{
     HardwareValueSource, ResolvedReceiver,
 };
 
+mod inputs;
+pub use inputs::{InputBinding, InputDiagnostics, RunOptions};
+
 pub mod ident;
 pub use ident::{Target, classify};
 

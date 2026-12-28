@@ -11,7 +11,9 @@ m1-eval [--project P] [--config C]
                      [--out trace.json|trace.csv]]
         [--log L.csv|L.ld [--override CH=expr]... [--diff diff.json|diff.csv]
                           [--out trace.json|trace.csv]]
-        [--coverage] [--execution-coverage decisions.json]
+        [--strict-inputs] [--set-input PATH=JSON]...
+        [--trace-format legacy|aligned] [--coverage]
+        [--execution-coverage decisions.json]
 m1-eval extract --log L.csv|L.ld --channel NAME [--channel NAME]...
         --start SECONDS --end SECONDS --rate-hz HZ --out scenario.json
         [--project P] [--function F | --target CH]
@@ -32,6 +34,9 @@ m1-eval --conformance FIXTURE [--conformance FIXTURE]...
 | `--target <CHANNEL>` | Override the scenario's mode: run this target channel plus its upstream dependency cone. Mutually exclusive with `--function` and `--whole-project`. |
 | `--whole-project` | Override the scenario's mode: run the whole-project multi-rate scheduler (every periodically-scheduled function at its own rate; `On Startup` functions run once first). Mutually exclusive with `--function` and `--target`. |
 | `--allow-default-inputs` | Whole-project mode: substitute type-correct startup defaults for unseeded channel reads instead of failing loud. Ordinary channel substitutions are reported on stderr. Missing table cells instead produce an external `0.0` recorded only in trace metadata. Strict fail-loud is the default. |
+| `--strict-inputs` | Reject unresolved targets, symbols without a scalar value and duplicate aliases in the same input layer before running any script. |
+| `--set-input PATH=JSON` | Replace a scenario input for this run. Repeat for different paths. Each path must resolve. |
+| `--trace-format legacy` or `--trace-format aligned` | Select the JSON layout. The default is `legacy`. CSV always uses exact tick positions. |
 | `--out <PATH>` | Where to write the trace. Format follows the extension: `.csv` writes CSV, anything else (including `.json`) writes JSON. Without `--out`, the trace prints to stdout as JSON. |
 | `--log <PATH>` | Counterfactual replay: a recorded MoTeC log held as ground truth (`.csv`, or `.ld` with `--features ld`). Triggers a counterfactual run instead of a scenario run. |
 | `--override <CH=expr>` | Pin a logged channel to a constant or expression for the counterfactual run, recomputing only its downstream cone. Repeatable (override several channels). Requires `--log`. |
@@ -160,6 +165,34 @@ DBC layouts, and route ownership.
 Identifiers may contain spaces (e.g. `Cooling Fan.Output`); channel names are
 used verbatim and never split on whitespace, only on `.` for path segments.
 
+### Validate inputs and try a new value
+
+A misspelt parameter can leave a script using its calibrated or default
+value. Use `--strict-inputs` in CI to catch it before execution. The evaluator
+resolves relative names in the first scheduled function's scope. Use absolute
+project names when several groups share the same leaf name.
+
+```sh
+m1-eval --project Project.m1prj --scenario run.toml --strict-inputs \
+    --set-input 'Root.Demo.Gain=3.0' \
+    --set-input 'Root.Demo.Speed={"series":[[0,10.0],[0.1,25.0]]}' \
+    --trace-format aligned --out trace.json
+```
+
+The engine applies initial state once, then seeds inputs, scenario overrides
+and command-line replacements in that order before script execution.
+Each layer may target a channel from an earlier layer. In strict mode,
+two names for the same channel in one layer are an error. Command-line
+replacements always require unique, resolved targets. The scenario stays
+unchanged. A replacement accepts the same JSON numbers, typed values and
+time series as a regular input.
+
+Strict mode checks scenario inputs, overrides and initial state. It leaves
+`[[io]]` hardware selectors to the hardware dispatcher. Log replay checks
+deliberate overrides and retains unrelated telemetry. A resolved input may
+still go unread. The separate `--allow-default-inputs` flag controls how
+whole-project runs handle an unseeded channel.
+
 ## Conformance fixtures
 
 Conformance fixtures use a stricter typed wire format than scenarios. They
@@ -191,8 +224,18 @@ Table captures also follow the stricter vector and corpus checks in
   parameter defaults, opt-in table fallbacks, and opt-in defaults for unseeded
   channels. JSON has no non-finite numeric values, so NaN and positive or
   negative infinity are written as `null`.
+- **Aligned JSON** (`--trace-format aligned`) adds `trace_version: 2`. Each
+  channel has one entry per base tick. A missing sample has a `null` value
+  and a `null` entry in the parallel `channel_sources` array. The other
+  source values are `computed`, `external`, `held` and `held_external`.
+  This distinguishes an absent value from a recorded non-finite number.
+  Legacy JSON keeps its compact channel arrays. The `input_diagnostics`
+  object lists sorted unique `resolved`, `unknown` and `defaulted` names.
+  Each entry in `bindings` gives its `kind`, original `name` and canonical
+  `path` (null for an unknown name).
 - **CSV** (`--out trace.csv`): a `time` header column followed by one column per
-  channel in sorted-name order, one row per tick. Serial byte and CAN frame
+  channel in sorted-name order, one row per tick. Empty cells mark
+  missing samples. Serial byte and CAN frame
   events are JSON metadata and are deliberately absent from CSV.
 
 The virtual serial model is fresh for each run. Its complete method and error
