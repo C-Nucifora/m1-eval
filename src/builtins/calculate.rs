@@ -45,7 +45,16 @@ pub fn call(method: &str, args: &[Value]) -> Result<Option<Value>, EvalError> {
         "FastTan" => Value::m1_float(unary_f32(args)?.tan()),
         // The standard-library implementations remain explicit evaluator
         // assumptions for the firmware's approximation details.
-        "InverseSin" => Value::m1_float(unary_f32(args)?.asin()),
+        "InverseSin" => {
+            let x = unary_f32(args)?;
+            // Some host math libraries round asin(±1) one binary32 step
+            // toward zero. Use the same half-pi constant on every host.
+            Value::m1_float(if x.abs() == 1.0 {
+                std::f32::consts::FRAC_PI_2.copysign(x)
+            } else {
+                x.asin()
+            })
+        }
         "InverseCos" => Value::m1_float(unary_f32(args)?.acos()),
         "InverseTan" => Value::m1_float(unary_f32(args)?.atan()),
         "InverseTan2" => {

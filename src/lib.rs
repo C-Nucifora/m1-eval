@@ -81,6 +81,10 @@ pub use runner::{
 pub mod coverage;
 pub use coverage::{CoverageItem, CoverageReport, ItemKind, UnresolvedTrigger};
 
+mod execution_coverage;
+mod expansion;
+pub use execution_coverage::{DecisionCoverage, DecisionKind, ExecutionCoverage, ScriptCoverage};
+
 pub mod engine;
 pub use engine::Engine;
 

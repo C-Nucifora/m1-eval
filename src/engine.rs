@@ -25,13 +25,12 @@ use crate::counterfactual::Override;
 use crate::coverage::CoverageReport;
 use crate::diff::{Counterfactual, Diff};
 use crate::error::EvalError;
+use crate::execution_coverage::{ExecutionCoverage, Tracker};
 use crate::hardware::HardwareAdapter;
 use crate::loader::{Loaded, load};
 use crate::log::Log;
 use crate::runner::{
-    CounterfactualCfg, run as run_scenario, run_counterfactual,
-    run_counterfactual_with_adapter as replay_with_adapter,
-    run_with_adapter as run_scenario_with_adapter,
+    self, CounterfactualCfg, run as run_scenario, run_with_adapter as run_scenario_with_adapter,
 };
 use crate::scenario::Scenario;
 use crate::trace::Trace;
@@ -176,15 +175,7 @@ impl Engine {
     /// (Milestone P3-C wraps this in a `Counterfactual { trace, diff }`; this
     /// milestone returns the bare [`Trace`].)
     pub fn run_counterfactual(&self) -> Result<Trace, EvalError> {
-        let log = self.log.as_ref().ok_or_else(|| EvalError::MissingInput {
-            channel: "counterfactual run needs a log: call load_log first".to_string(),
-        })?;
-        let cfg = CounterfactualCfg {
-            base_rate_hz: self.default_counterfactual_rate(),
-            // 0.0 = "auto" -> the runner uses the log's own duration.
-            duration_s: 0.0,
-        };
-        run_counterfactual(&self.loaded, log, &self.overrides, &cfg)
+        self.replay(None, None).map(|(trace, _)| trace)
     }
 
     /// Run the attached counterfactual log through an external hardware adapter.
@@ -194,6 +185,14 @@ impl Engine {
         &self,
         hardware: &mut dyn HardwareAdapter,
     ) -> Result<Trace, EvalError> {
+        self.replay(Some(hardware), None).map(|(trace, _)| trace)
+    }
+
+    fn replay(
+        &self,
+        hardware: Option<&mut dyn HardwareAdapter>,
+        coverage: Option<&mut Tracker>,
+    ) -> Result<(Trace, &Log), EvalError> {
         let log = self.log.as_ref().ok_or_else(|| EvalError::MissingInput {
             channel: "counterfactual run needs a log: call load_log first".to_string(),
         })?;
@@ -201,7 +200,15 @@ impl Engine {
             base_rate_hz: self.default_counterfactual_rate(),
             duration_s: 0.0,
         };
-        replay_with_adapter(&self.loaded, log, &self.overrides, &cfg, hardware)
+        let trace = runner::run_counterfactual_inner(
+            &self.loaded,
+            log,
+            &self.overrides,
+            &cfg,
+            hardware,
+            coverage,
+        )?;
+        Ok((trace, log))
     }
 
     /// Run the counterfactual replay and diff the result against the logged ground
@@ -210,12 +217,21 @@ impl Engine {
     /// channel; here is the trace and exactly which downstream channels moved, and
     /// by how much." Requires a log (fails loud via [`Engine::run_counterfactual`]).
     pub fn run_counterfactual_diff(&self) -> Result<Counterfactual, EvalError> {
-        let trace = self.run_counterfactual()?;
-        // `run_counterfactual` has already established that a log is attached.
-        let log = self
-            .log
-            .as_ref()
-            .expect("run_counterfactual succeeded, so a log is attached");
+        self.replay_diff(None)
+    }
+
+    /// Replay the log and count only project decisions actually evaluated.
+    /// Pass-through log samples and synthetic override expressions earn no hits.
+    pub fn run_counterfactual_diff_with_execution_coverage(
+        &self,
+    ) -> Result<(Counterfactual, ExecutionCoverage), EvalError> {
+        Tracker::collect(&self.loaded.scripts, |tracker| {
+            self.replay_diff(Some(tracker))
+        })
+    }
+
+    fn replay_diff(&self, coverage: Option<&mut Tracker>) -> Result<Counterfactual, EvalError> {
+        let (trace, log) = self.replay(None, coverage)?;
         let diff = Diff::between(log, &trace);
         Ok(Counterfactual { trace, diff })
     }
@@ -248,6 +264,17 @@ impl Engine {
     /// Deterministic.
     pub fn run(&self, scenario: &Scenario) -> Result<Trace, EvalError> {
         run_scenario(&self.loaded, scenario)
+    }
+
+    /// Run a scenario once and count its script invocations and decision outcomes.
+    /// Each call starts fresh, including when reusing an engine across scenarios.
+    pub fn run_with_execution_coverage(
+        &self,
+        scenario: &Scenario,
+    ) -> Result<(Trace, ExecutionCoverage), EvalError> {
+        Tracker::collect(&self.loaded.scripts, |tracker| {
+            runner::run_inner(&self.loaded, scenario, None, Some(tracker))
+        })
     }
 
     /// Evaluate a scenario with an external typed hardware adapter.

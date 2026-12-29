@@ -112,7 +112,14 @@ tolerance = { type = "floating-point", absolute = "0.000001", relative = "0.0000
 ```
 
 `project.files` must be the exact evaluator input set: the project descriptor,
-the selected calibration, and every `.m1scr` below the descriptor's directory.
+the selected calibration, and every `.m1scr` and `.m1dbc` below the
+descriptor's directory. The loader recognises CAN database extensions
+regardless of case. Older fixtures with DBCs need their hashes added
+after checking the files against the original capture.
+Project discovery skips Git metadata and directories containing their own
+`Project.m1prj` file, regardless of the marker's case. Their scripts and DBCs
+belong to a separate project. Both the run and the manifest use this boundary.
+
 Paths in that manifest are normalized relative paths below `project.root`.
 Symlinks are rejected because the same fixture must hash the same files on every
 machine. Duplicate `.m1scr` basenames are rejected because the evaluator loader
@@ -189,7 +196,7 @@ data is an error rather than a silent approximation.
 2. Record the exact M1 Build and M1 Sim version, UTC time, project purpose,
    calculation rate, selected function or whole-project schedule, and any setup
    that changes the result.
-3. Hash the project descriptor, selected calibration, and all loaded scripts.
+3. Hash the project descriptor, selected calibration, scripts and CAN databases.
    On systems with `sha256sum`, run it on each manifest file and copy the
    lowercase digest into `project.files`.
 4. Reset M1 Sim before the capture so filters, integrals, timers, static locals,

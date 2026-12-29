@@ -91,6 +91,8 @@ pub struct EvalCtx<'a> {
 /// one-lifetime `EvalCtx` type and its public struct-literal shape.
 pub(crate) struct EvalRuntime<'h> {
     pub(crate) time: EvalTime,
+    pub(crate) coverage: Option<&'h mut crate::execution_coverage::Tracker>,
+    pub(crate) expansions: crate::expansion::Expansions,
     pub(crate) hardware: Option<&'h mut dyn HardwareAdapter>,
     pub(crate) serial: SerialRuntime<'h>,
     pub(crate) can: CanRuntime<'h>,
@@ -157,6 +159,8 @@ impl EvalRuntime<'static> {
     pub(crate) fn from_time(time: EvalTime) -> Self {
         EvalRuntime {
             time,
+            coverage: None,
+            expansions: Default::default(),
             hardware: None,
             serial: SerialRuntime::fresh(),
             can: CanRuntime::fresh(),
@@ -1046,6 +1050,9 @@ fn eval_binary(
     match kind {
         Kind::And | Kind::AmpAmp => {
             let l = eval_with_runtime(&left, ctx, runtime)?.as_bool()?;
+            if let Some(coverage) = &mut runtime.coverage {
+                coverage.record(ctx, node, l, &runtime.expansions)?;
+            }
             if !l {
                 return Ok(Value::Bool(false));
             }
@@ -1055,6 +1062,9 @@ fn eval_binary(
         }
         Kind::Or | Kind::PipePipe => {
             let l = eval_with_runtime(&left, ctx, runtime)?.as_bool()?;
+            if let Some(coverage) = &mut runtime.coverage {
+                coverage.record(ctx, node, l, &runtime.expansions)?;
+            }
             if l {
                 return Ok(Value::Bool(true));
             }
@@ -1350,7 +1360,11 @@ fn eval_ternary(
         .child_by_field(Field::Alternative)
         .ok_or_else(|| op_shape_err(node, "ternary alternative"))?;
 
-    if eval_with_runtime(&cond, ctx, runtime)?.as_bool()? {
+    let take_consequence = eval_with_runtime(&cond, ctx, runtime)?.as_bool()?;
+    if let Some(coverage) = &mut runtime.coverage {
+        coverage.record(ctx, node, take_consequence, &runtime.expansions)?;
+    }
+    if take_consequence {
         eval_with_runtime(&conseq, ctx, runtime)
     } else {
         eval_with_runtime(&alt, ctx, runtime)
@@ -1428,7 +1442,9 @@ fn eval_call(
 
     // Record the call's value at its call site for the value overlay.
     if let Some(trace) = ctx.trace.as_deref_mut() {
-        trace.record_expr((site.script().to_string(), site.offset()), result.clone());
+        // Map only the debugger location. Stateful operators keep their runtime key.
+        let offset = runtime.expansions.original_offset(ctx.depth, site.offset());
+        trace.record_expr((site.script().to_string(), offset), result.clone());
     }
     Ok(result)
 }

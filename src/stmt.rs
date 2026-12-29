@@ -108,6 +108,9 @@ pub(crate) fn exec_script_with_runtime(
     ctx: &mut EvalCtx,
     runtime: &mut EvalRuntime<'_>,
 ) -> Result<(), EvalError> {
+    if let Some(coverage) = &mut runtime.coverage {
+        coverage.enter_script(ctx.script_name);
+    }
     for child in root.children() {
         if is_statement(child.kind()) {
             exec_with_runtime(&child, ctx, runtime)?;
@@ -458,7 +461,11 @@ fn exec_if(node: &Node, ctx: &mut EvalCtx, runtime: &mut EvalRuntime<'_>) -> Res
         .child_by_field(Field::Consequence)
         .ok_or_else(|| shape_err(node, "if consequence"))?;
 
-    if eval_with_runtime(&cond, ctx, runtime)?.as_bool()? {
+    let take_consequence = eval_with_runtime(&cond, ctx, runtime)?.as_bool()?;
+    if let Some(coverage) = &mut runtime.coverage {
+        coverage.record(ctx, node, take_consequence, &runtime.expansions)?;
+    }
+    if take_consequence {
         return exec_with_runtime(&consequence, ctx, runtime);
     }
 
@@ -503,7 +510,11 @@ fn exec_when(
         let state = clause
             .child_by_field(Field::State)
             .ok_or_else(|| shape_err(&clause, "is-clause state"))?;
-        if pattern_matches(&state, &subject, ctx, runtime)? {
+        let matched = pattern_matches(&state, &subject, ctx, runtime)?;
+        if let Some(coverage) = &mut runtime.coverage {
+            coverage.record(ctx, &clause, matched, &runtime.expansions)?;
+        }
+        if matched {
             if let Some(body) = clause.child_by_field(Field::Body) {
                 return exec_with_runtime(&body, ctx, runtime);
             }
@@ -619,7 +630,8 @@ fn exec_expand(
     let end = expand_bound(&eval_with_runtime(&end_node, ctx, runtime)?)?;
 
     // The body source, with `$(VAR)` placeholders, taken verbatim from the CST.
-    let body_src = body.text().to_string();
+    let body_src = body.text();
+    let needle = format!("$({var_name})");
 
     // The expand range is inclusive of both ends (the manual's `Start to End`).
     // Walk it in whichever direction the bounds imply so descending loops work.
@@ -638,13 +650,19 @@ fn exec_expand(
         // while `$(i)` splices its value textually into identifiers/paths
         // (`Out$(i)` → `Out1`). Bind the local, then substitute the placeholders.
         ctx.env.set_local(var_name.clone(), Value::m1_integer(i));
-        let substituted = substitute_interpolation(&body_src, &var_name, i);
+        let replacement = i.to_string();
+        let substituted = body_src.replace(&needle, &replacement);
         // Re-parse the substituted block and execute its statements. The block is
         // a `{ … }`; parsing it as a standalone source yields a `Block` (or a
         // SourceFile wrapping one), whose statements we run.
         let cst = m1_core::parse(&substituted);
         let root = cst.root();
-        exec_expanded_root(&root, ctx, runtime)?;
+        runtime
+            .expansions
+            .enter(ctx.depth, &body, &needle, &replacement);
+        let result = exec_expanded_root(&root, ctx, runtime);
+        runtime.expansions.leave();
+        result?;
     }
 
     // Restore the prior local binding (or clear the loop var if there was none).
@@ -674,15 +692,6 @@ fn exec_expanded_root(
         }
     }
     Ok(())
-}
-
-/// Substitute every `$(VAR)` occurrence in `src` with the current integer value.
-/// M1's expand interpolation splices the loop value into identifiers/paths
-/// (`Output$(i)` → `Output1`), so we replace the exact `$(VAR)` token text. Only
-/// the named loop variable is substituted; other `$(...)` are left untouched.
-fn substitute_interpolation(src: &str, var: &str, value: i32) -> String {
-    let needle = format!("$({var})");
-    src.replace(&needle, &value.to_string())
 }
 
 fn expand_bound(value: &Value) -> Result<i32, EvalError> {

@@ -2,7 +2,7 @@
 //! Project + calibration loader.
 //!
 //! Mirrors the discovery/loading pattern in `m1-doc/src/loader.rs`: recursively
-//! collect every `*.m1scr` under the project directory as `(basename, source)`
+//! collect the selected project's `*.m1scr` files as `(basename, source)`
 //! pairs, build the `m1-typecheck` [`Project`], infer user-function return types
 //! from the script bodies, then read the calibration *values* from the optional
 //! `.m1cfg`.
@@ -92,7 +92,8 @@ pub struct Loaded {
 /// Load a project, its scripts, and (optionally) its calibration values.
 ///
 /// `project_path` points at the `.m1prj`; scripts are discovered by walking that
-/// file's parent directory recursively. `cfg_path`, when given, is loaded twice:
+/// file's parent directory, skipping nested projects and Git metadata.
+/// `cfg_path`, when given, is loaded twice:
 /// once into the `Project` (via `with_config`, for table/parameter *shape* and
 /// types) and once into our [`Calibration`] value reader (for the actual
 /// numbers).
@@ -110,7 +111,11 @@ pub fn load(project_path: &Path, cfg_path: Option<&Path>) -> Result<Loaded, Eval
     }
 
     // Discover scripts relative to the project file's directory (mirrors m1-doc).
-    let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
+    // A bare filename has an empty parent, which cannot be canonicalised.
+    let project_dir = project_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let pairs = collect_scripts(project_dir)?;
 
     // Parse each discovered script exactly once; the CSTs are shared with the
@@ -228,6 +233,18 @@ fn collect_can_sources(project_dir: &Path) -> Result<Vec<LoadedCanSource>, EvalE
         .collect()
 }
 
+/// A nested project owns its entire subtree. Check before reading any
+/// sources so discovery order cannot leak scripts or DBCs across packages.
+/// A directory named Project.m1prj is not a project marker.
+pub(crate) fn has_project_marker(entries: &[std::fs::DirEntry]) -> std::io::Result<bool> {
+    for entry in entries {
+        if entry.file_name().eq_ignore_ascii_case("Project.m1prj") && entry.file_type()?.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn collect_extension_paths(
     dir: &Path,
     extension: &str,
@@ -259,18 +276,28 @@ fn collect_extension_paths_rec(
             at: 0,
         });
     }
-    let entries = std::fs::read_dir(dir).map_err(|error| EvalError::UnsupportedConstruct {
-        kind: format!("cannot read project directory {}: {error}", dir.display()),
-        at: 0,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|error| EvalError::UnsupportedConstruct {
+    let entries = std::fs::read_dir(dir)
+        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| EvalError::UnsupportedConstruct {
+            kind: format!("cannot read project directory {}: {error}", dir.display()),
+            at: 0,
+        })?;
+    if ancestors.len() > 1
+        && has_project_marker(&entries).map_err(|error| EvalError::UnsupportedConstruct {
             kind: format!(
-                "cannot enumerate project directory {}: {error}",
+                "cannot inspect project marker in {}: {error}",
                 dir.display()
             ),
             at: 0,
-        })?;
+        })?
+    {
+        ancestors.remove(&canonical);
+        return Ok(());
+    }
+    for entry in entries {
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            continue;
+        }
         let path = entry.path();
         // Follow linked scripts and source directories just like ordinary files.
         // Canonical ancestor paths above reject directory cycles without
@@ -367,7 +394,7 @@ fn load_err(e: m1_typecheck::project::LoadError) -> EvalError {
     }
 }
 
-/// Collect every `.m1scr` under `dir` (recursively) as `(basename, source)`
+/// Collect the project's `.m1scr` files under `dir` as `(basename, source)`
 /// pairs. Sources are lossy-UTF-8 decoded. Mirrors `m1-doc/src/loader.rs`.
 fn collect_scripts(dir: &Path) -> Result<Vec<(String, String)>, EvalError> {
     let mut paths = Vec::new();
