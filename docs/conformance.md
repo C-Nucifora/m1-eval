@@ -116,6 +116,10 @@ the selected calibration, and every `.m1scr` and `.m1dbc` below the
 descriptor's directory. The loader recognises CAN database extensions
 regardless of case. Older fixtures with DBCs need their hashes added
 after checking the files against the original capture.
+Project discovery skips Git metadata and directories containing their own
+`Project.m1prj` file, regardless of the marker's case. Their scripts and DBCs
+belong to a separate project. Both the run and the manifest use this boundary.
+
 Paths in that manifest are normalized relative paths below `project.root`.
 Symlinks are rejected because the same fixture must hash the same files on every
 machine. Duplicate `.m1scr` basenames are rejected because the evaluator loader

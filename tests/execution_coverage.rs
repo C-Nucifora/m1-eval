@@ -21,6 +21,52 @@ fn project(fixture: &str, scripts: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[test]
+fn replay_and_coverage_ignore_archived_revisions_of_the_project() {
+    let tmp = project(
+        "mini",
+        &[("Demo.Update.m1scr", "Output = Speed > 0.0 ? 1.0 : 0.0;")],
+    );
+    let root = tmp.path();
+    let archive = root.join("Archive/Revision");
+    fs::create_dir_all(archive.join("Scripts")).unwrap();
+    fs::copy(root.join("Project.m1prj"), archive.join("PROJECT.M1PRJ")).unwrap();
+    fs::write(archive.join("Scripts/Demo.Update.m1scr"), "Output = 99.0;").unwrap();
+    fs::write(archive.join("Old.m1scr"), "if (false) { Output = 0.0; }").unwrap();
+    fs::write(archive.join("Old.m1dbc"), "invalid archived database").unwrap();
+    fs::write(
+        root.join("run.toml"),
+        r#"mode = "function"
+target = "Demo.Update"
+duration_s = 0.02
+base_rate_hz = 100.0
+[[inputs]]
+channel = "Root.Demo.Speed"
+series = [[0.0, 0.0], [0.01, 1.0]]
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::cargo_bin("m1-eval").unwrap();
+        cmd.current_dir(root)
+            .args(["--project", "Project.m1prj", "--scenario", "run.toml"])
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let plain = run(&[]);
+    assert_eq!(run(&["--execution-coverage", "coverage.json"]), plain);
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("coverage.json")).unwrap()).unwrap();
+    assert_eq!(report["scripts"].as_object().unwrap().len(), 1);
+    assert_eq!(report["scripts"]["Demo.Update.m1scr"]["invocations"], 2);
+    assert_eq!(report["total_outcomes"], 2);
+    assert_eq!(report["covered_outcomes"], 2);
+}
+
+#[test]
 fn count_only_evaluated_paths_and_keep_unused_source_in_the_denominator() {
     use DecisionKind::*;
     let source = r#"if (Speed < 0.0 or Speed > 1.0)

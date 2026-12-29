@@ -1011,7 +1011,7 @@ fn resolve_and_verify_bundle(
         .project
         .parent()
         .unwrap_or_else(|| Path::new(""));
-    collect_source_paths(fixture, &root, project_dir, &mut expected_paths)?;
+    collect_source_paths(fixture, &root, project_dir, true, &mut expected_paths)?;
     let mut script_basenames = BTreeMap::new();
     for path in expected_paths
         .iter()
@@ -1156,6 +1156,7 @@ fn collect_source_paths(
     fixture: &ConformanceFixture,
     root: &Path,
     relative_dir: &Path,
+    is_root: bool,
     out: &mut BTreeSet<PathBuf>,
 ) -> Result<(), ConformanceError> {
     let dir = root.join(relative_dir);
@@ -1185,8 +1186,19 @@ fn collect_source_paths(
             path: dir.clone(),
             source,
         })?;
+    if !is_root
+        && crate::loader::has_project_marker(&entries).map_err(|source| ConformanceError::Io {
+            path: dir.clone(),
+            source,
+        })?
+    {
+        return Ok(());
+    }
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            continue;
+        }
         let file_type = entry.file_type().map_err(|source| ConformanceError::Io {
             path: entry.path(),
             source,
@@ -1199,7 +1211,7 @@ fn collect_source_paths(
             )));
         }
         if file_type.is_dir() {
-            collect_source_paths(fixture, root, &relative, out)?;
+            collect_source_paths(fixture, root, &relative, false, out)?;
         } else if file_type.is_file() {
             // Match both extension rules used by the loader. Even a DBC
             // outside the script folder changes the runtime CAN model.
