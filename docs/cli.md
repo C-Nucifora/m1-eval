@@ -74,13 +74,17 @@ The loader reads scripts and DBC files beneath the selected project's
 directory. Discovery matches `Project.m1prj`, `.m1scr` and `.m1dbc` without
 regard to ASCII case. It skips Git metadata and stops at nested projects.
 A project can declare a script by basename or by a project-relative path
-using either slash style. Every path component must match a discovered file,
-ignoring ASCII case. Absolute paths, empty components, `.` and `..` are invalid.
-Script basenames must be unique across directories, ignoring ASCII case.
+using either slash style. Absolute paths, empty components, `.` and `..` are invalid.
+The loader prefers an exact match and accepts a single match that differs
+only in ASCII case. For example, `Revision/Update.m1scr` selects that file
+even if `Backup/Update.m1scr` also exists. Declaring only `Update.m1scr` in
+that project gives an ambiguity error.
+
 If a function or method omits `Filename`, the loader matches a conventional
 name such as `Demo.Update.m1scr` for `Root.Demo.Update`. An explicit filename and a
 conventional name cannot claim the same script. Traces, call sites and
-coverage use the declared or conventional basename.
+coverage use the declared or conventional basename, so two declarations
+cannot assign the same basename to different scripts.
 
 By default the loader follows linked sources and reports directory cycles.
 The CLI's `--strict-inputs` mode and the library's `Engine::load_strict`

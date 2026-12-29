@@ -503,17 +503,24 @@ fn mixed_case_conventional_scripts_run_on_schedule_without_requiring_builtin_sou
 #[test]
 fn relative_script_declarations_keep_scope_and_basename_trace_keys() {
     let xml = std::fs::read_to_string(mini_dir().join("Project.m1prj")).unwrap();
-    for filename in ["Scripts/Device.m1scr", r"Scripts\Device.m1scr"] {
+    for (filename, folder, source) in [
+        ("Scripts/Device.m1scr", "Scripts", "Device.m1scr"),
+        (r"Scripts\Device.m1scr", "scripts", "dEVICE.M1SCR"),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::create_dir(root.join("scripts")).unwrap();
+        for directory in ["Backup", "Unused"] {
+            std::fs::create_dir(root.join(directory)).unwrap();
+            std::fs::write(root.join(directory).join("Device.m1scr"), "invalid backup").unwrap();
+        }
+        std::fs::create_dir(root.join(folder)).unwrap();
         std::fs::write(
             root.join("Project.m1prj"),
             xml.replace("Demo.Update.m1scr", filename),
         )
         .unwrap();
         std::fs::write(
-            root.join("scripts/dEVICE.M1SCR"),
+            root.join(folder).join(source),
             "if (Speed > 0.0) { Output = Speed * Gain; }",
         )
         .unwrap();
@@ -545,6 +552,7 @@ fn relative_script_declarations_keep_scope_and_basename_trace_keys() {
             let report: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(root.join("coverage.json")).unwrap())
                     .unwrap();
+            assert_eq!(report["scripts"].as_object().unwrap().len(), 1);
             assert_eq!(report["scripts"]["Device.m1scr"]["invocations"], 3);
             assert_eq!(
                 report["scripts"]["Device.m1scr"]["decisions"][0]["true_count"],
@@ -602,6 +610,8 @@ fn relative_declarations_require_a_unique_discovered_script_at_the_declared_path
     );
     std::fs::write(scripts.join("pRoJeCt.M1PRJ"), &xml).unwrap();
     check("Scripts/Device.m1scr", "missing project-relative");
+    std::fs::write(root.join("Device.m1scr"), "Output = 42.0;").unwrap();
+    check("Scripts/Device.m1scr", "does not match");
 }
 
 #[cfg(unix)]

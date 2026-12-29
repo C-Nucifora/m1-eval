@@ -420,7 +420,7 @@ fn project_hash_mismatch_fails_before_evaluation() {
 }
 
 #[test]
-fn duplicate_script_basenames_are_rejected_as_nondeterministic() {
+fn duplicate_script_basenames_need_a_unique_binding_and_both_hashes() {
     let temp = tempfile::tempdir().expect("temp fixture directory");
     let root = copy_mini_bundle(&temp);
     std::fs::create_dir_all(root.join("Duplicate")).expect("create duplicate script directory");
@@ -449,13 +449,31 @@ sha256 = "687fb0e0ac83f5a0c689a9769d82fbf97de4f3250216ea2e5947a4c18b936f09""#;
             1,
         );
     let path = temp.path().join("fixture.toml");
-    std::fs::write(&path, body).expect("write duplicate fixture");
+    std::fs::write(&path, &body).expect("write duplicate fixture");
 
     let error = run_conformance_fixture(&path).expect_err("duplicate basenames must fail");
     let ConformanceError::InvalidFixture { detail, .. } = error else {
         panic!("expected invalid fixture, got {error}");
     };
     assert!(detail.contains("duplicate script basename"));
+
+    let descriptor = root.join("Project.m1prj");
+    let original = std::fs::read_to_string(&descriptor).unwrap();
+    let qualified = original.replace("Demo.Update.m1scr", "Scripts/Demo.Update.m1scr");
+    std::fs::write(&descriptor, &qualified).unwrap();
+    std::fs::write(
+        &path,
+        body.replace(&sha256_hex(&original), &sha256_hex(&qualified)),
+    )
+    .unwrap();
+    run_conformance_fixture(&path).expect("the declaration selects the source deterministically");
+
+    let backup = root.join("Duplicate/Demo.Update.m1scr");
+    std::fs::write(&backup, "Output = 42.0;").unwrap();
+    assert!(matches!(
+        run_conformance_fixture(&path),
+        Err(ConformanceError::HashMismatch { path, .. }) if path.ends_with("Duplicate/Demo.Update.m1scr")
+    ));
 }
 
 #[test]

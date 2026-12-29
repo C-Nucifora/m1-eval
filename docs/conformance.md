@@ -122,8 +122,9 @@ belong to a separate project. Both the run and the manifest use this boundary.
 
 Paths in that manifest are normalized relative paths below `project.root`.
 Symlinks are rejected because the same fixture must hash the same files on every
-machine. Duplicate `.m1scr` basenames are rejected because the evaluator loader
-identifies scripts by basename and could otherwise depend on directory order.
+machine. When two scripts share a basename, use a project-relative
+`Filename` to select the intended script. The manifest still needs hashes
+for both files. An ambiguous selection fails the fixture.
 
 Initial-state, input, and expected-output paths must be canonical `Channel`
 symbols in the loaded project, not parameters, constants, groups, or functions.

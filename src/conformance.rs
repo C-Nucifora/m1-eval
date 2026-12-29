@@ -1051,23 +1051,23 @@ fn resolve_and_verify_bundle(
         .parent()
         .unwrap_or_else(|| Path::new(""));
     collect_source_paths(fixture, &root, project_dir, true, &mut expected_paths)?;
-    let mut script_basenames = BTreeMap::new();
-    for path in expected_paths.iter().filter(|path| {
+    let scripts = expected_paths.iter().filter(|path| {
         path.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("m1scr"))
-    }) {
+    });
+    let mut script_basenames = BTreeSet::new();
+    if scripts.clone().any(|path| {
         let basename = path
             .file_name()
             .expect("a normalized script path has a basename")
             .to_ascii_lowercase();
-        if let Some(first) = script_basenames.insert(basename, path) {
-            return Err(fixture.invalid(format!(
-                "project bundle contains duplicate script basename {:?}: {} and {}; evaluator loading would be filesystem-order dependent",
-                path.file_name().expect("script path has a basename"),
-                first.display(),
-                path.display()
-            )));
-        }
+        !script_basenames.insert(basename)
+    }) {
+        // A qualified declaration can disambiguate a backup. The manifest
+        // still has to cover every discovered file, including that backup.
+        let model = Project::load(&project).map_err(|error| fixture.invalid(error.to_string()))?;
+        crate::loader::resolve_script_paths(project_dir, scripts.map(PathBuf::as_path), &model)
+            .map_err(|error| fixture.invalid(error.to_string()))?;
     }
 
     let mut manifest = BTreeMap::new();

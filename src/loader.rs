@@ -23,7 +23,7 @@ use m1_can::{CanDbcSource, CanRuntimeModel, runtime_model_loaded};
 use m1_typecheck::Project;
 use m1_typecheck::parsed::{ParsedScript, parse_all};
 use m1_typecheck::symbols::SymbolKind;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Exact numeric storage families declared by project function signatures.
@@ -67,7 +67,7 @@ impl SignatureM1Types {
 pub struct Loaded {
     /// The `m1-typecheck` project (symbols + resolution model).
     pub project: Project,
-    /// Every discovered `*.m1scr`, parsed once (name + owned CST).
+    /// Each selected `*.m1scr`, parsed once (name + owned CST).
     pub scripts: Vec<ParsedScript>,
     /// Exact DBC layout and bus bindings built from the same project, parsed
     /// scripts, and caller-owned `.m1dbc` byte snapshot as this load.
@@ -132,9 +132,9 @@ pub(crate) fn load_inner(
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let paths = discover_sources(project_dir, reject_links)?;
-    let pairs = collect_scripts(project_dir, paths.scripts, &project)?;
+    let pairs = collect_scripts(project_dir, &paths.scripts, &project)?;
 
-    // Parse each discovered script exactly once; the CSTs are shared with the
+    // Parse each selected script exactly once. The CSTs are shared with the
     // return-type inference pass and reused by the evaluator each tick.
     let scripts = parse_all(&pairs);
     for script in &scripts {
@@ -440,25 +440,83 @@ pub(crate) fn script_basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
-/// Compare a declaration with an already discovered script. Never open an XML
-/// filename directly or bind a qualified declaration by basename alone.
-fn matches_relative_path(project_dir: &Path, path: &Path, filename: &str) -> bool {
-    let Ok(relative) = path.strip_prefix(project_dir) else {
-        return false;
-    };
-    let mut parts = filename.split(['/', '\\']);
-    relative.iter().all(|part| {
-        parts
-            .next()
-            .is_some_and(|expected| part.eq_ignore_ascii_case(expected))
-    }) && parts.next().is_none()
+/// Resolve one trace key against discovered files only. A qualified declaration
+/// can select a script even if a backup elsewhere has the same basename.
+fn select_script<'a>(
+    project_dir: &Path,
+    declaration: Option<&str>,
+    mut candidates: Vec<(&'a str, &'a Path)>,
+) -> Result<(String, &'a Path), EvalError> {
+    let (basename, first) = candidates[0];
+    let qualified = declaration.is_some_and(|name| script_basename(name) != name);
+    if let Some(filename) = declaration {
+        let expected: PathBuf = filename.split(['/', '\\']).collect();
+        let lookup = |path: &'a Path| {
+            if qualified {
+                path.strip_prefix(project_dir).ok()
+            } else {
+                path.file_name().map(Path::new)
+            }
+        };
+        let exact = |&(_, path): &(&str, &'a Path)| lookup(path) == Some(expected.as_path());
+        if candidates.iter().any(exact) {
+            candidates.retain(exact);
+        } else if qualified {
+            candidates.retain(|&(_, path)| {
+                lookup(path).is_some_and(|relative| {
+                    relative
+                        .as_os_str()
+                        .eq_ignore_ascii_case(expected.as_os_str())
+                })
+            });
+        }
+    }
+    let name = declaration.unwrap_or(basename);
+    match candidates.as_slice() {
+        [(_, path)] => Ok((name.to_owned(), path)),
+        [] => Err(EvalError::UnsupportedConstruct {
+            kind: format!("project script {name:?} does not match {}", first.display()),
+            at: 0,
+        }),
+        [(_, a), (_, b), ..] => {
+            let reason = if qualified {
+                "ambiguous project-relative script"
+            } else {
+                "duplicate script basename"
+            };
+            Err(EvalError::UnsupportedConstruct {
+                kind: format!("{reason} {name:?}: {} and {}", a.display(), b.display()),
+                at: 0,
+            })
+        }
+    }
 }
 
 fn collect_scripts(
     project_dir: &Path,
-    paths: Vec<PathBuf>,
+    paths: &[PathBuf],
     project: &Project,
 ) -> Result<Vec<(String, String)>, EvalError> {
+    resolve_script_paths(project_dir, paths.iter().map(PathBuf::as_path), project)?
+        .into_iter()
+        .map(|(name, path)| {
+            let bytes = std::fs::read(path).map_err(|error| EvalError::UnsupportedConstruct {
+                kind: format!("cannot read script {}: {error}", path.display()),
+                at: 0,
+            })?;
+            // Trace offsets must index the same decoded text as the editor.
+            Ok((name, m1_workspace::decode(bytes)))
+        })
+        .collect()
+}
+
+/// Resolve declarations before opening any script. Conformance uses the same
+/// rules to distinguish ambiguous bundles from explicit path selections.
+pub(crate) fn resolve_script_paths<'a>(
+    project_dir: &Path,
+    paths: impl IntoIterator<Item = &'a Path>,
+    project: &Project,
+) -> Result<Vec<(String, &'a Path)>, EvalError> {
     let mut declared = HashMap::new();
     let mut conventional = HashMap::<String, Vec<String>>::new();
     for symbol in project.symbols().iter() {
@@ -502,8 +560,7 @@ fn collect_scripts(
             });
         }
     }
-    let mut names = HashMap::new();
-    let mut out = Vec::new();
+    let mut groups = BTreeMap::<String, Vec<(&str, &Path)>>::new();
     for path in paths {
         let name = path
             .file_name()
@@ -518,45 +575,29 @@ fn collect_scripts(
                 at: 0,
             });
         }
-        let key = name.to_ascii_lowercase();
+        groups
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .push((name, path));
+    }
+    let mut out = Vec::new();
+    for (key, candidates) in groups {
         // An explicit claim and an implicit claim can resolve to different
         // owners in the function and group indexes. Never pick by XML order.
-        let name = match (
+        let declaration = match (
             declared.remove(&key),
             conventional.get(&key).map(Vec::as_slice),
         ) {
-            (Some(filename), None) => filename,
-            (None, Some([filename])) => filename.as_str(),
-            (None, None) => name,
+            (filename, None) => filename,
+            (None, Some([filename])) => Some(filename.as_str()),
             (_, Some(_)) => {
                 return Err(EvalError::UnsupportedConstruct {
-                    kind: format!("ambiguous conventional script basename {name:?}"),
+                    kind: format!("ambiguous conventional script basename {key:?}"),
                     at: 0,
                 });
             }
         };
-        if let Some(first) = names.insert(key, path.clone()) {
-            return Err(EvalError::UnsupportedConstruct {
-                kind: format!(
-                    "duplicate script basename {name:?}: {} and {}",
-                    first.display(),
-                    path.display()
-                ),
-                at: 0,
-            });
-        }
-        if script_basename(name) != name && !matches_relative_path(project_dir, &path, name) {
-            return Err(EvalError::UnsupportedConstruct {
-                kind: format!("project script {name:?} does not match {}", path.display()),
-                at: 0,
-            });
-        }
-        let bytes = std::fs::read(&path).map_err(|error| EvalError::UnsupportedConstruct {
-            kind: format!("cannot read script {}: {error}", path.display()),
-            at: 0,
-        })?;
-        // Trace offsets must index the same decoded text as the editor.
-        out.push((name.to_owned(), m1_workspace::decode(bytes)));
+        out.push(select_script(project_dir, declaration, candidates)?);
     }
     if let Some(name) = declared
         .values()
@@ -585,6 +626,25 @@ mod tests {
 
     fn virtual_can_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/virtual_can")
+    }
+
+    #[test]
+    fn exact_script_spelling_wins_and_folded_ties_fail() {
+        // Exercise a case-sensitive file set on every host.
+        let dir = Path::new("project");
+        let first = dir.join("SCRIPTS").join("UPDATE.M1SCR");
+        let second = dir.join("Scripts").join("Update.m1scr");
+        let choose = |name| {
+            select_script(
+                dir,
+                Some(name),
+                vec![("UPDATE.M1SCR", &first), ("Update.m1scr", &second)],
+            )
+        };
+        assert_eq!(choose(r"Scripts\Update.m1scr").unwrap().1, second);
+        assert_eq!(choose("Update.m1scr").unwrap().1, second);
+        assert!(choose("scripts/update.m1scr").is_err());
+        assert!(choose("update.m1scr").is_err());
     }
 
     #[test]
