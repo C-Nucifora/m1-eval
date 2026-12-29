@@ -33,6 +33,30 @@
 
 use crate::{CallSite, EvalError, Value};
 
+/// Add an integer number of ticks or wire bits to an offset. Compute exact
+/// grid points with a single division, just like the runner. A user offset
+/// immediately before or after a grid point must stay on that side even if
+/// the sum would round back onto the grid.
+pub(crate) fn add_intervals(offset_s: f64, count: u64, rate_hz: f64) -> f64 {
+    if count == 0 {
+        return offset_s;
+    }
+    let nearest = (offset_s * rate_hz).round();
+    let sum = offset_s + count as f64 / rate_hz;
+    if !nearest.is_finite() {
+        return sum;
+    }
+    let anchor = nearest / rate_hz;
+    let shifted = (nearest + count as f64) / rate_hz;
+    if offset_s == anchor {
+        shifted
+    } else if offset_s < anchor {
+        sum.min(shifted.next_down())
+    } else {
+        sum.max(shifted.next_up())
+    }
+}
+
 /// The receiver identity after project and intrinsic name resolution.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResolvedReceiver {

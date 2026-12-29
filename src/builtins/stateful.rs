@@ -271,8 +271,12 @@ pub fn timer_at(
     };
     // A read must not advance, decrement, stop, or otherwise rewrite the timer.
     // Start/Stop/Reset are the only state transitions.
+    let state = OpState::Timer { remaining, running };
+    if let Some(debug) = crate::debug::get(ctx) {
+        debug.operator(&object_key, &state);
+    }
     if method != "Remaining" {
-        *ctx.state.entry(object_key) = OpState::Timer { remaining, running };
+        *ctx.state.entry(object_key) = state;
     }
     Ok(Some(result))
 }

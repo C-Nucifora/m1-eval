@@ -1,0 +1,16 @@
+// Synthetic classic CAN bench. Send a heartbeat and poll once per tick.
+CanComms.Init(0, 500);
+local tx = CanComms.TxOpen(true);
+CanComms.TxInitialise(tx, 8);
+CanComms.TxStandard(tx, 0, 0x080);
+local rx = CanComms.RxOpenStandardBuffered(0, 0u, 0x7FF, true);
+if (CanComms.RxMessage(rx))
+{
+    Received = CanComms.GetID(rx);
+    Arrival = CanComms.GetTicks(rx);
+}
+else
+{
+    Received = 0u;
+    Arrival = 0u;
+}

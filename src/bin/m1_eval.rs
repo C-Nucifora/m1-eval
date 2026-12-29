@@ -23,10 +23,10 @@
 //! (repeatable) replaces channels, only their downstream cone recomputes, and
 //! `--diff` writes the per-channel logged-vs-counterfactual delta.
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use m1_eval::{
-    ConformanceOptions, Engine, EvalError, ExecutionCoverage, RunMode, Scenario,
-    run_conformance_suite,
+    ConformanceOptions, Engine, EvalError, ExecutionCoverage, InputSeries, RunMode, RunOptions,
+    Scenario, ScenarioFile, run_conformance_suite,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -63,6 +63,11 @@ enum Command {
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// Print a versioned JSON list of supported evaluator features and exit.
+    /// Takes no other arguments and does not discover or load a project.
+    #[arg(long, exclusive = true)]
+    capabilities: bool,
 
     /// Run a typed conformance fixture. Repeat to run a suite. Each fixture
     /// carries its own project paths, hashes, tick grid, and expected values.
@@ -127,6 +132,31 @@ struct Args {
     #[arg(long)]
     allow_default_inputs: bool,
 
+    /// Reject linked project sources, unknown scenario fields and unresolved
+    /// inputs, overrides and initial values. Replay permits unrelated columns.
+    #[arg(long, conflicts_with = "conformance")]
+    strict_inputs: bool,
+
+    /// Replace a scenario input for one run. Repeat PATH=JSON_VALUE or
+    /// PATH={"series":[[seconds,value],...]}. No file is modified.
+    #[arg(
+        long,
+        value_name = "PATH=JSON",
+        requires = "scenario",
+        conflicts_with = "log"
+    )]
+    set_input: Vec<String>,
+
+    /// JSON output shape. Aligned traces contain one entry per base tick
+    /// and include source and input diagnostics. CSV is always aligned.
+    #[arg(long, value_enum, conflicts_with_all=["coverage","conformance"])]
+    trace_format: Option<TraceFormat>,
+
+    /// Include execution-ordered reads, writes, decisions, operator state and
+    /// expression dependencies. Implies aligned JSON. Can include project data.
+    #[arg(long, conflicts_with_all = ["coverage", "conformance"])]
+    debug_trace: bool,
+
     /// Where to write the trace. Format is inferred from the extension
     /// (.json or .csv); without --out the trace prints to stdout as JSON.
     #[arg(long)]
@@ -159,6 +189,12 @@ struct Args {
     diff: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum TraceFormat {
+    Legacy,
+    Aligned,
+}
+
 /// The output format for a written trace, inferred from the `--out` extension.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutFormat {
@@ -168,21 +204,30 @@ enum OutFormat {
 
 /// Resolve the project path: explicit `--project`, then `$M1_PROJECT`, then the
 /// nearest `Project.m1prj` upward from the cwd. Mirrors `m1-doc`.
-fn resolve_project(arg: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(p) = arg {
-        return Some(p);
+fn resolve_project(arg: Option<PathBuf>) -> std::io::Result<Option<PathBuf>> {
+    if let Some(p) = arg.or_else(|| std::env::var_os("M1_PROJECT").map(PathBuf::from)) {
+        return Ok(Some(p));
     }
-    if let Ok(p) = std::env::var("M1_PROJECT") {
-        return Some(PathBuf::from(p));
-    }
-    let mut dir = std::env::current_dir().ok()?;
+    let mut dir = std::env::current_dir()?;
     loop {
-        let candidate = dir.join("Project.m1prj");
-        if candidate.is_file() {
-            return Some(candidate);
+        let mut candidates = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_name().eq_ignore_ascii_case("Project.m1prj") && entry.path().is_file() {
+                candidates.push(entry.path());
+            }
+        }
+        if candidates.len() > 1 {
+            return Err(std::io::Error::other(format!(
+                "multiple project markers in {}",
+                dir.display()
+            )));
+        }
+        if let Some(project) = candidates.pop() {
+            return Ok(Some(project));
         }
         if !dir.pop() {
-            return None;
+            return Ok(None);
         }
     }
 }
@@ -199,16 +244,17 @@ fn format_for(out: &Path) -> OutFormat {
 /// Read and parse a scenario file, picking the parser by extension (`.json` →
 /// JSON, otherwise TOML). Returns a usage-style message string on read failure so
 /// `main` can decide the exit code.
-fn load_scenario(path: &Path) -> Result<Scenario, String> {
+fn load_scenario(path: &Path, strict: bool) -> Result<ScenarioFile, String> {
     let body = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_json = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    let parsed = if is_json {
-        Scenario::from_json_str(&body)
-    } else {
-        Scenario::from_toml_str(&body)
+    let parsed = match (is_json, strict) {
+        (true, true) => ScenarioFile::from_json_strict(&body),
+        (true, false) => ScenarioFile::from_json_str(&body),
+        (false, true) => ScenarioFile::from_toml_strict(&body),
+        (false, false) => ScenarioFile::from_toml_str(&body),
     };
     parsed.map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -302,7 +348,15 @@ fn emit(
     out: Option<&Path>,
     diff: Option<(&Path, &m1_eval::Diff)>,
     report: Option<(&Path, ExecutionCoverage)>,
+    aligned: bool,
 ) {
+    let json = || {
+        if aligned {
+            trace.to_aligned_json()
+        } else {
+            trace.to_json()
+        }
+    };
     if let Some((path, counts)) = &report
         && let Err(error) = write_report(path, counts, [out, diff.map(|(path, _)| path)])
     {
@@ -310,7 +364,15 @@ fn emit(
         process::exit(1);
     }
     let write = |path: &Path, body: String| {
-        if let Err(error) = fs::write(path, body) {
+        // Debug events expose locals and calibration values beyond the
+        // ordinary channel trace. Keep debug output private and never
+        // replace a scenario, script or existing report by accident.
+        let result = if trace.debug_events().is_some() {
+            write_new(path, &body)
+        } else {
+            fs::write(path, body).map_err(|error| error.to_string())
+        };
+        if let Err(error) = result {
             if let Some((report, _)) = &report {
                 let _ = fs::remove_file(report);
             }
@@ -322,12 +384,12 @@ fn emit(
         write(
             path,
             match format_for(path) {
-                OutFormat::Json => trace.to_json(),
+                OutFormat::Json => json(),
                 OutFormat::Csv => trace.to_csv(),
             },
         );
     } else {
-        println!("{}", trace.to_json());
+        println!("{}", json());
     }
     if let Some((path, changes)) = diff {
         write(
@@ -343,12 +405,43 @@ fn emit(
 fn main() {
     let args = Args::parse();
 
+    if args.capabilities {
+        let report = serde_json::json!({
+            "version": 1,
+            "package_version": env!("CARGO_PKG_VERSION"),
+            "features": [
+                "strict_inputs",
+                "aligned_trace",
+                "simulation.buses",
+                "simulation.sensors",
+                "simulation.actuators",
+                "simulation.serial_devices",
+                "can_buffers",
+                "execution_coverage",
+                "debug_trace",
+            ]
+        });
+        println!("{report}");
+        return;
+    }
+
     if let Some(Command::Extract(options)) = args.command {
         if let Err(error) = extract::run(options) {
             eprintln!("m1-eval extract: {error}");
             process::exit(1);
         }
         return;
+    }
+
+    if args.debug_trace
+        && (args.trace_format == Some(TraceFormat::Legacy)
+            || args
+                .out
+                .as_deref()
+                .is_some_and(|path| format_for(path) == OutFormat::Csv))
+    {
+        eprintln!("m1-eval: --debug-trace requires aligned JSON output");
+        process::exit(2);
     }
 
     if !args.conformance.is_empty() {
@@ -395,7 +488,10 @@ fn main() {
     }
 
     // Resolve the project; no project at all is a usage error (exit 2).
-    let Some(project_path) = resolve_project(args.project) else {
+    let Some(project_path) = resolve_project(args.project).unwrap_or_else(|error| {
+        eprintln!("m1-eval: project discovery failed: {error}");
+        process::exit(1);
+    }) else {
         eprintln!("m1-eval: no Project.m1prj found (pass --project or set $M1_PROJECT)");
         process::exit(2);
     };
@@ -411,13 +507,35 @@ fn main() {
 
     // Load the engine. A project/calibration that will not load is a fail-loud
     // run error (exit 1).
-    let mut engine = match Engine::load(&project_path, args.config.as_deref()) {
+    let load = if args.strict_inputs {
+        Engine::load_strict
+    } else {
+        Engine::load
+    };
+    let mut engine = match load(&project_path, args.config.as_deref()) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("m1-eval: {}: {e}", project_path.display());
             process::exit(1);
         }
     };
+
+    let set_inputs = args
+        .set_input
+        .iter()
+        .map(|text| InputSeries::from_assignment(text))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|err| {
+            eprintln!("m1-eval: --set-input: {err}");
+            process::exit(2);
+        });
+    let mut options = RunOptions {
+        strict_inputs: args.strict_inputs,
+        debug_trace: args.debug_trace,
+        set_inputs,
+        ..Default::default()
+    };
+    let aligned = args.debug_trace || args.trace_format == Some(TraceFormat::Aligned);
 
     // Coverage report (static analysis), if requested.
     if args.coverage {
@@ -427,6 +545,7 @@ fn main() {
     // Counterfactual replay (--log): hold the log as ground truth, apply the
     // overrides, recompute only the downstream cone, and emit the trace (+ diff).
     if let Some(log_path) = &args.log {
+        engine.set_run_options(options);
         if let Err(e) = engine.load_log(log_path) {
             eprintln!("m1-eval: {}: {e}", log_path.display());
             process::exit(1);
@@ -447,19 +566,23 @@ fn main() {
             args.out.as_deref(),
             args.diff.as_deref().map(|p| (p, &cf.diff)),
             report,
+            aligned,
         );
         return;
     }
 
     // Evaluate the scenario, if given.
     if let Some(scenario_path) = args.scenario {
-        let mut scenario = match load_scenario(&scenario_path) {
+        let file = match load_scenario(&scenario_path, args.strict_inputs) {
             Ok(s) => s,
             Err(msg) => {
                 eprintln!("m1-eval: {msg}");
                 process::exit(1);
             }
         };
+        options.simulation = file.simulation;
+        engine.set_run_options(options);
+        let mut scenario = file.scenario;
         apply_mode_override(
             &mut scenario,
             args.function,
@@ -491,6 +614,6 @@ fn main() {
             }
         }
 
-        emit(&trace, args.out.as_deref(), None, report);
+        emit(&trace, args.out.as_deref(), None, report, aligned);
     }
 }

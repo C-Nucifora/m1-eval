@@ -89,6 +89,12 @@ struct Injection {
     bytes: Vec<u8>,
 }
 
+struct DeviceReply {
+    delay_s: f64,
+    base_rate_hz: f64,
+    bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PortConfig {
     baud: i32,
@@ -132,6 +138,7 @@ impl HandleState {
 /// Fresh per-run state for deterministic virtual serial ports.
 pub(crate) struct VirtualSerial {
     injections: BTreeMap<i32, Vec<Injection>>,
+    devices: BTreeMap<i32, BTreeMap<Vec<u8>, DeviceReply>>,
     ports: BTreeMap<i32, PortConfig>,
     handles: BTreeMap<u32, HandleState>,
     site_handles: BTreeMap<(CallSite, String), u32>,
@@ -185,11 +192,55 @@ impl VirtualSerial {
         }
         Ok(VirtualSerial {
             injections,
+            devices: BTreeMap::new(),
             ports: BTreeMap::new(),
             handles: BTreeMap::new(),
             site_handles: BTreeMap::new(),
             next_handle: 1,
         })
+    }
+
+    pub(crate) fn configure_devices(
+        &mut self,
+        devices: &[crate::SerialDevice],
+        base_rate_hz: f64,
+    ) -> Result<(), EvalError> {
+        for device in devices {
+            if device.port < 0 || !device.delay_s.is_finite() || device.delay_s < 0.0 {
+                return Err(serial_error(
+                    "device",
+                    "expected a non-negative port and finite, non-negative delay_s",
+                ));
+            }
+            for (field, bytes) in [("request", &device.request), ("response", &device.response)] {
+                if bytes.is_empty() || bytes.len() > BUFFER_BYTES {
+                    return Err(serial_error(
+                        "device",
+                        format!(
+                            "{field} must fit the existing {BUFFER_BYTES}-byte serial buffer and cannot be empty"
+                        ),
+                    ));
+                }
+            }
+            let reply = DeviceReply {
+                delay_s: device.delay_s,
+                base_rate_hz,
+                bytes: device.response.clone(),
+            };
+            if self
+                .devices
+                .entry(device.port)
+                .or_default()
+                .insert(device.request.clone(), reply)
+                .is_some()
+            {
+                return Err(serial_error(
+                    "device",
+                    format!("duplicate request on port {}", device.port),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn empty() -> Self {
@@ -489,6 +540,32 @@ impl VirtualSerial {
         self.require_initialized(method, port)?;
         let state = self.handle(method, handle)?;
         let range = buffer_range(method, 0, length, state.transmit.len())?;
+        let bytes = state.transmit[range].to_vec();
+        if let Some(device) = self
+            .devices
+            .get(&port)
+            .and_then(|devices| devices.get(&bytes))
+        {
+            let time_s = crate::hardware::add_intervals(
+                device.delay_s,
+                call.time.base_tick,
+                device.base_rate_hz,
+            );
+            if !time_s.is_finite() {
+                return Err(serial_error(method, "serial response time is not finite"));
+            }
+            let entries = self.injections.entry(port).or_default();
+            // Equal-time chunks retain declaration order. The response
+            // cannot precede already consumed data because delay_s >= 0.
+            let position = entries.partition_point(|entry| entry.time_s <= time_s);
+            entries.insert(
+                position,
+                Injection {
+                    time_s,
+                    bytes: device.bytes.clone(),
+                },
+            );
+        }
         Ok(SerialReply::event(
             Value::Bool(true),
             SerialEvent {
@@ -496,7 +573,7 @@ impl VirtualSerial {
                 time: call.time,
                 port,
                 handle,
-                bytes: state.transmit[range].to_vec(),
+                bytes,
                 site: call.site.clone(),
             },
             false,

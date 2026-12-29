@@ -33,16 +33,25 @@ pub use hardware::{
     HardwareValueSource, ResolvedReceiver,
 };
 
+mod debug;
+pub use debug::DebugEvent;
+
+mod inputs;
+pub use inputs::{InputBinding, InputDiagnostics, RunOptions};
+
 pub mod ident;
 pub use ident::{Target, classify};
 
 pub mod trace;
 pub use trace::{
-    CanEvent, CanTransferDirection, ScheduleExecution, ScheduleInputProvenance,
-    ScheduleInputSource, SerialDirection, SerialEvent, Trace,
+    CanBufferStats, CanEvent, CanTransferDirection, CanWireFrame, ScheduleExecution,
+    ScheduleInputProvenance, ScheduleInputSource, SerialDirection, SerialEvent, Trace,
 };
 
 pub use m1_can::{CanDbcSource, CanFrameFormat, CanRuntimeModel, runtime_model_loaded};
+
+mod simulation;
+pub use simulation::{Actuator, CanBus, Sensor, SerialDevice, SignalSample, Simulation};
 
 mod virtual_can;
 mod virtual_serial;
@@ -58,7 +67,7 @@ pub use stmt::{exec, exec_at_time, exec_script, exec_script_at_time};
 pub mod scenario;
 pub use scenario::{
     CanRx, CanScenario, InitialValue, InputKind, InputSeries, IoSeries, RunMode, Scenario,
-    SerialRx, SerialScenario,
+    ScenarioFile, SerialRx, SerialScenario,
 };
 
 pub mod log;

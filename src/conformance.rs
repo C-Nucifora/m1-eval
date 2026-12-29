@@ -43,6 +43,15 @@ pub struct ConformanceFixture {
     pub run: FixtureRun,
     /// Tick-grid rate. Every step must be at `index / calculation_rate_hz`.
     pub calculation_rate_hz: f64,
+    /// Explicit virtual CAN traffic. An empty table declares an idle bus.
+    #[serde(default)]
+    pub can: Option<crate::CanScenario>,
+    /// Explicit virtual serial traffic. An empty table declares an idle port.
+    #[serde(default)]
+    pub serial: Option<crate::SerialScenario>,
+    /// Optional synthetic bus, measurement, actuator and device models.
+    #[serde(default)]
+    pub simulation: crate::Simulation,
     /// Values placed in the channel store once, before startup and tick zero.
     #[serde(default)]
     pub initial_state: Vec<FixtureChannelValue>,
@@ -765,9 +774,16 @@ fn run_parsed_fixture(fixture: &ConformanceFixture) -> Result<ConformanceReport,
     })?;
     validate_project_bindings(fixture, &loaded.project)?;
     let scenario = fixture_scenario(fixture, &loaded)?;
-    let trace = runner::run(&loaded, &scenario).map_err(|source| ConformanceError::Evaluation {
-        fixture: fixture.name.clone(),
-        source,
+    let options = crate::RunOptions {
+        strict_inputs: true,
+        simulation: fixture.simulation.clone(),
+        ..Default::default()
+    };
+    let trace = runner::run_inner(&loaded, &scenario, None, None, &options).map_err(|source| {
+        ConformanceError::Evaluation {
+            fixture: fixture.name.clone(),
+            source,
+        }
     })?;
     compare_schedule_executions(fixture, &trace)?;
     compare_trace(fixture, &loaded.project, &trace)?;
@@ -785,6 +801,29 @@ fn validate_project_bindings(
     fixture: &ConformanceFixture,
     project: &Project,
 ) -> Result<(), ConformanceError> {
+    let modeled_channels = fixture
+        .simulation
+        .sensors
+        .iter()
+        .map(|sensor| &sensor.channel)
+        .chain(
+            fixture
+                .simulation
+                .actuators
+                .iter()
+                .flat_map(|actuator| [&actuator.command, &actuator.feedback]),
+        );
+    for channel in modeled_channels {
+        if !project
+            .symbols()
+            .get(channel)
+            .is_some_and(|symbol| symbol.kind == SymbolKind::Channel)
+        {
+            return Err(fixture.invalid(format!(
+                "simulation target {channel:?} must be a canonical project channel"
+            )));
+        }
+    }
     for initial in &fixture.initial_state {
         validate_project_value(
             fixture,
@@ -1012,23 +1051,23 @@ fn resolve_and_verify_bundle(
         .parent()
         .unwrap_or_else(|| Path::new(""));
     collect_source_paths(fixture, &root, project_dir, true, &mut expected_paths)?;
-    let mut script_basenames = BTreeMap::new();
-    for path in expected_paths
-        .iter()
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("m1scr"))
-    {
+    let scripts = expected_paths.iter().filter(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("m1scr"))
+    });
+    let mut script_basenames = BTreeSet::new();
+    if scripts.clone().any(|path| {
         let basename = path
             .file_name()
             .expect("a normalized script path has a basename")
-            .to_os_string();
-        if let Some(first) = script_basenames.insert(basename, path) {
-            return Err(fixture.invalid(format!(
-                "project bundle contains duplicate script basename {:?}: {} and {}; evaluator loading would be filesystem-order dependent",
-                path.file_name().expect("script path has a basename"),
-                first.display(),
-                path.display()
-            )));
-        }
+            .to_ascii_lowercase();
+        !script_basenames.insert(basename)
+    }) {
+        // A qualified declaration can disambiguate a backup. The manifest
+        // still has to cover every discovered file, including that backup.
+        let model = Project::load(&project).map_err(|error| fixture.invalid(error.to_string()))?;
+        crate::loader::resolve_script_paths(project_dir, scripts.map(PathBuf::as_path), &model)
+            .map_err(|error| fixture.invalid(error.to_string()))?;
     }
 
     let mut manifest = BTreeMap::new();
@@ -1216,7 +1255,7 @@ fn collect_source_paths(
             // Match both extension rules used by the loader. Even a DBC
             // outside the script folder changes the runtime CAN model.
             if let Some(ext) = relative.extension().and_then(|s| s.to_str())
-                && (ext == "m1scr" || ext.eq_ignore_ascii_case("m1dbc"))
+                && (ext.eq_ignore_ascii_case("m1scr") || ext.eq_ignore_ascii_case("m1dbc"))
             {
                 out.insert(relative);
             }
@@ -1277,8 +1316,8 @@ fn fixture_scenario(
         base_rate_hz: fixture.calculation_rate_hz,
         overrides: Vec::new(),
         io: Vec::new(),
-        serial: Default::default(),
-        can: Default::default(),
+        serial: fixture.serial.clone().unwrap_or_default(),
+        can: fixture.can.clone().unwrap_or_default(),
         allow_default_inputs: false,
     })
 }
@@ -1356,7 +1395,7 @@ fn compare_trace(
             fixture.steps.len()
         )));
     }
-    let declared_sources: BTreeSet<&str> = fixture
+    let mut declared_sources: BTreeSet<&str> = fixture
         .initial_state
         .iter()
         .map(|value| value.channel.as_str())
@@ -1367,13 +1406,40 @@ fn compare_trace(
                 .flat_map(|step| step.inputs.iter().map(|input| input.channel.as_str())),
         )
         .collect();
+    declared_sources.extend(
+        fixture
+            .simulation
+            .actuators
+            .iter()
+            .map(|a| a.feedback.as_str()),
+    );
+    // Accept only an explicitly configured virtual RX route. A generic stub,
+    // undeclared parameter or arbitrary adapter still invalidates the fixture.
+    for site in &trace.hardware {
+        let declared = match site.source {
+            crate::HardwareValueSource::VirtualCanRx => fixture.can.is_some(),
+            crate::HardwareValueSource::VirtualSerialRx => {
+                fixture.serial.is_some() || !fixture.simulation.serial_devices.is_empty()
+            }
+            _ => false,
+        };
+        if declared {
+            declared_sources.insert(site.source_call.as_str());
+        } else if site.source.is_external() {
+            return Err(fixture.invalid(format!(
+                "evaluation used undeclared external source {:?} ({})",
+                site.source_call,
+                site.source.as_str()
+            )));
+        }
+    }
     if let Some(source) = trace
         .external
         .iter()
         .find(|source| !declared_sources.contains(source.as_str()))
     {
         return Err(fixture.invalid(format!(
-            "evaluation used undeclared external source {source:?}; every external source must be an explicit fixture input or initial-state channel"
+            "evaluation used undeclared external source {source:?}; declare its input, initial state or virtual hardware in the fixture"
         )));
     }
     for (index, step) in fixture.steps.iter().enumerate() {

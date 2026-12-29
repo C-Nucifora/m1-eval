@@ -6,6 +6,11 @@
 //! initialization, stable nonzero handles, independent receive cursors, frame
 //! buffers, and ordered transfers. No host clock or filesystem access occurs.
 
+mod arbitration;
+mod buffer;
+use arbitration::Arbitration;
+use buffer::ReceiveBuffer;
+
 use crate::env::CallSite;
 use crate::error::EvalError;
 use crate::expr::coerce_for_scalar_kind;
@@ -33,9 +38,12 @@ pub(crate) const LIBRARY_METHODS: &[&str] = &[
     "GetTicks",
     "GetUnsignedInteger",
     "Init",
+    "RxFindMessage",
     "RxMessage",
     "RxOpenExtended",
+    "RxOpenExtendedBuffered",
     "RxOpenStandard",
+    "RxOpenStandardBuffered",
     "SetBit",
     "SetFixed7DP",
     "SetFloat",
@@ -94,6 +102,20 @@ pub(crate) const SIGNAL_SET_METHODS: &[&str] = &[
     "SetScaled",
     "SetUnsignedInteger",
 ];
+
+/// The standard two-argument constructor receives all 11-bit identifiers.
+/// The pinned catalogue only lists the equivalent explicit mask form.
+pub(crate) fn expand_buffered_open(method: &str, args: &[Value]) -> Option<[Value; 4]> {
+    match (method, args) {
+        ("RxOpenStandardBuffered", [bus, endian]) => Some([
+            bus.clone(),
+            Value::m1_unsigned(0),
+            Value::m1_unsigned(0x7ff),
+            endian.clone(),
+        ]),
+        _ => None,
+    }
+}
 
 pub(crate) fn is_library_method(method: &str) -> bool {
     LIBRARY_METHODS.contains(&method)
@@ -264,6 +286,19 @@ struct RxConfig {
     big_endian: bool,
 }
 
+impl RxConfig {
+    fn accepts(&self, frame: &Injection) -> bool {
+        let compare = !self.mask
+            & match self.format {
+                CanFrameFormat::Standard => 0x7FF,
+                CanFrameFormat::Extended => 0x1FFF_FFFF,
+            };
+        frame.bus == self.bus
+            && frame.format == self.format
+            && (frame.frame_id & compare) == (self.match_id & compare)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ReceivedFrame {
     frame_id: u32,
@@ -274,6 +309,7 @@ struct ReceivedFrame {
 #[derive(Debug, Clone)]
 struct ReceiverState {
     config: RxConfig,
+    buffer: Option<Box<ReceiveBuffer>>,
     cursor: usize,
     current: Option<ReceivedFrame>,
 }
@@ -365,6 +401,8 @@ enum ProjectArgKind {
 /// Fresh per-run deterministic CAN state.
 pub(crate) struct VirtualCan {
     model: CanRuntimeModel,
+    base_rate_hz: Option<f64>,
+    arbitration: Option<Box<Arbitration>>,
     injections: Vec<Injection>,
     buses: BTreeMap<i32, BusConfig>,
     modules: BTreeMap<String, ModuleDef>,
@@ -454,6 +492,8 @@ impl VirtualCan {
 
         Ok(VirtualCan {
             model: model.clone(),
+            base_rate_hz: None,
+            arbitration: None,
             injections,
             buses: BTreeMap::new(),
             modules,
@@ -472,6 +512,55 @@ impl VirtualCan {
             j1939_dtcs: BTreeMap::new(),
             next_handle: 1,
         })
+    }
+
+    /// Preserve the exact divisor used by the runner. Inverting a rounded
+    /// base period can move a timestamp to its adjacent floating-point value.
+    pub(crate) fn on_grid(mut self, base_rate_hz: f64) -> Self {
+        self.base_rate_hz = Some(base_rate_hz);
+        self
+    }
+
+    pub(crate) fn configure_buses(
+        &mut self,
+        config: &[crate::CanBus],
+        duration_s: f64,
+    ) -> Result<(), EvalError> {
+        if !config.is_empty() {
+            self.arbitration = Some(Box::new(Arbitration::new(
+                config,
+                std::mem::take(&mut self.injections),
+                duration_s,
+            )?));
+            self.advance(0.0);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn advance(&mut self, now: f64) {
+        if let Some(arbitration) = self.arbitration.as_deref_mut() {
+            arbitration.advance(now, &mut self.injections);
+        }
+    }
+
+    /// Account for unpolled traffic too. The scenario interval is half-open.
+    pub(crate) fn finish(&mut self, duration_s: f64, trace: &mut crate::Trace) {
+        if let Some(arbitration) = self.arbitration.take() {
+            trace.can_wire = arbitration.finish(&mut self.injections);
+        }
+        for state in self.handles.values_mut() {
+            if let HandleState::Receive(state) = state
+                && let Some(buffer) = state.buffer.as_deref_mut()
+            {
+                buffer.fill(
+                    &self.injections,
+                    &mut state.cursor,
+                    &state.config,
+                    duration_s.next_down(),
+                );
+                trace.can_buffers.push(buffer.stats.clone());
+            }
+        }
     }
 
     pub(crate) fn empty() -> Self {
@@ -494,6 +583,16 @@ impl VirtualCan {
         &mut self,
         call: &HardwareCall,
     ) -> Result<Option<CanReply>, EvalError> {
+        let reply = self.dispatch_call(call)?;
+        if let Some(arbitration) = self.arbitration.as_deref_mut()
+            && let Some(event) = reply.as_ref().and_then(|reply| reply.event.as_ref())
+        {
+            arbitration.submit(event);
+        }
+        Ok(reply)
+    }
+
+    fn dispatch_call(&mut self, call: &HardwareCall) -> Result<Option<CanReply>, EvalError> {
         match call.receiver.name() {
             "CanComms" => {
                 if !is_library_method(&call.method) {
@@ -520,10 +619,14 @@ impl VirtualCan {
         object: &str,
         call: &HardwareCall,
     ) -> Result<HardwareCall, EvalError> {
+        let expanded = expand_buffered_open(&call.method, &call.arguments);
+        let args = expanded
+            .as_ref()
+            .map_or(call.arguments.as_slice(), |args| args.as_slice());
         let overloads = intrinsics::get().library_overloads(object, &call.method);
         let Some(overload) = overloads
             .iter()
-            .find(|overload| overload.params.len() == call.arguments.len())
+            .find(|overload| overload.params.len() == args.len())
         else {
             let mut accepted: Vec<_> = overloads
                 .iter()
@@ -540,13 +643,12 @@ impl VirtualCan {
                         .map(usize::to_string)
                         .collect::<Vec<_>>()
                         .join(" or "),
-                    call.arguments.len()
+                    args.len()
                 ),
             ));
         };
         let mut normalized = call.clone();
-        normalized.arguments = call
-            .arguments
+        normalized.arguments = args
             .iter()
             .zip(&overload.params)
             .enumerate()
@@ -670,8 +772,11 @@ impl VirtualCan {
                 self.initialize_bus(&call.method, bus, Some(kbaud))?;
                 CanReply::value(Value::Bool(true))
             }
-            "RxOpenStandard" | "RxOpenExtended" => {
-                let format = if call.method == "RxOpenStandard" {
+            "RxOpenStandard"
+            | "RxOpenExtended"
+            | "RxOpenStandardBuffered"
+            | "RxOpenExtendedBuffered" => {
+                let format = if call.method.starts_with("RxOpenStandard") {
                     CanFrameFormat::Standard
                 } else {
                     CanFrameFormat::Extended
@@ -686,7 +791,7 @@ impl VirtualCan {
                 let handle = self.open_receive(call, config)?;
                 CanReply::value(Value::m1_unsigned(handle))
             }
-            "RxMessage" => self.raw_receive(call)?,
+            "RxMessage" | "RxFindMessage" => self.raw_receive(call)?,
             "TxOpen" => {
                 let big_endian = bool_arg(call, 0)?;
                 let handle = self.open_transmit(call, big_endian)?;
@@ -1247,7 +1352,7 @@ impl VirtualCan {
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick: arrival_base_tick(injection.time_s, self.base_rate_hz, call)?,
         });
         Ok(Some(CanEvent {
             direction: CanTransferDirection::Rx,
@@ -1362,6 +1467,20 @@ impl VirtualCan {
         bus: i32,
         kbaud: Option<i32>,
     ) -> Result<(), EvalError> {
+        if let Some(rate) = self
+            .arbitration
+            .as_ref()
+            .and_then(|model| model.bitrate(bus))
+            && let Some(requested) = kbaud
+            && i64::from(requested) * 1000 != i64::from(rate)
+        {
+            return Err(can_method_error(
+                method,
+                format!(
+                    "bus {bus} simulation bitrate_bps is {rate}, but script requested {requested} kbaud"
+                ),
+            ));
+        }
         match (self.buses.get_mut(&bus), kbaud) {
             (Some(existing), Some(requested)) if existing.kbaud == Some(requested) => {}
             (Some(existing), Some(requested)) if existing.kbaud.is_none() => {
@@ -1418,8 +1537,17 @@ impl VirtualCan {
         self.handles.insert(
             handle,
             HandleState::Receive(ReceiverState {
+                buffer: call
+                    .method
+                    .ends_with("Buffered")
+                    .then(|| Box::new(ReceiveBuffer::new(handle, config.bus))),
+                cursor: if call.method.ends_with("Buffered") {
+                    self.injections
+                        .partition_point(|frame| frame.time_s < call.time.elapsed_s)
+                } else {
+                    0
+                },
                 config,
-                cursor: 0,
                 current: None,
             }),
         );
@@ -1535,25 +1663,38 @@ impl VirtualCan {
             }
         };
         self.require_bus(call, config.bus)?;
-        let cursor = match self.handle(call, handle)? {
-            HandleState::Receive(state) => state.cursor,
-            _ => unreachable!(),
+        let Some(HandleState::Receive(state)) = self.handles.get_mut(&handle) else {
+            unreachable!()
         };
-        let Some((cursor, injection)) =
-            next_injection(&self.injections, cursor, call.time.elapsed_s, &config)
-                .map(|(cursor, injection)| (cursor, injection.clone()))
-        else {
+        let injection = if let Some(buffer) = state.buffer.as_deref_mut() {
+            buffer.fill(
+                &self.injections,
+                &mut state.cursor,
+                &config,
+                call.time.elapsed_s,
+            );
+            buffer.take(call, &config)?
+        } else if call.method == "RxFindMessage" {
+            return Err(can_call_error(
+                call,
+                format!("handle {handle} is not a buffered receive handle"),
+            ));
+        } else {
+            next_injection(&self.injections, state.cursor, call.time.elapsed_s, &config).map(
+                |(cursor, frame)| {
+                    state.cursor = cursor;
+                    frame.clone()
+                },
+            )
+        };
+        let Some(injection) = injection else {
             return Ok(CanReply::external(Value::Bool(false)));
         };
-        let state = match self.handle_mut(call, handle)? {
-            HandleState::Receive(state) => state,
-            _ => unreachable!(),
-        };
-        state.cursor = cursor;
+        let base_tick = arrival_base_tick(injection.time_s, self.base_rate_hz, call)?;
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick,
         });
         Ok(CanReply::event(
             Value::Bool(true),
@@ -1836,6 +1977,7 @@ impl VirtualCan {
             .dbc_rx
             .entry(message.clone())
             .or_insert_with(|| ReceiverState {
+                buffer: None,
                 config: config.clone(),
                 cursor: 0,
                 current: None,
@@ -1866,7 +2008,7 @@ impl VirtualCan {
         state.current = Some(ReceivedFrame {
             frame_id: injection.frame_id,
             bytes: injection.bytes.clone(),
-            base_tick: arrival_base_tick(injection.time_s, call.time.base_period_s, call)?,
+            base_tick: arrival_base_tick(injection.time_s, self.base_rate_hz, call)?,
         });
         Ok(CanReply::event(
             Value::Bool(true),
@@ -2138,15 +2280,7 @@ fn next_injection<'a>(
             break;
         }
         next_cursor += 1;
-        let comparable_mask = !config.mask
-            & match config.format {
-                CanFrameFormat::Standard => 0x7FF,
-                CanFrameFormat::Extended => 0x1FFF_FFFF,
-            };
-        if frame.bus == config.bus
-            && frame.format == config.format
-            && (frame.frame_id & comparable_mask) == (config.match_id & comparable_mask)
-        {
+        if config.accepts(frame) {
             return Some((next_cursor, frame));
         }
     }
@@ -2248,38 +2382,38 @@ fn require_j1939_registration(
     }
 }
 
-/// Base-grid tick on which a timed scenario frame first exists.
-///
-/// Exact grid points retain their integer tick. Off-grid arrivals round up to
-/// the first tick that can observe them. A small relative tolerance prevents a
-/// mathematically exact grid time represented just above an integer quotient
-/// from being delayed by one tick.
+/// Find the first tick whose actual runner timestamp can see the frame.
+/// Looking up the exact predicate avoids both a fuzzy early delivery and a
+/// one-tick delay when the quotient rounds above a grid boundary.
 fn arrival_base_tick(
     time_s: f64,
-    base_period_s: f64,
+    base_rate_hz: Option<f64>,
     call: &HardwareCall,
 ) -> Result<u64, EvalError> {
-    if !base_period_s.is_finite() || base_period_s <= 0.0 {
+    let rate = base_rate_hz.unwrap_or(1.0 / call.time.base_period_s);
+    if !rate.is_finite() || rate <= 0.0 || u64::MAX as f64 / rate < time_s {
         return Err(can_call_error(
             call,
-            format!("base period must be finite and positive, got {base_period_s}"),
+            format!(
+                "scenario arrival time {time_s} cannot be represented as a base-grid tick at {rate} Hz"
+            ),
         ));
     }
-    let quotient = time_s / base_period_s;
-    let nearest = quotient.round();
-    let tolerance = f64::EPSILON * 16.0 * quotient.abs().max(1.0);
-    let first_visible = if (quotient - nearest).abs() <= tolerance {
-        nearest
-    } else {
-        quotient.ceil()
-    };
-    if !(0.0..=u64::MAX as f64).contains(&first_visible) {
-        return Err(can_call_error(
-            call,
-            format!("scenario arrival time {time_s} cannot be represented as a base-grid tick"),
-        ));
+    let mut lo = 0;
+    let mut hi = call.time.base_tick;
+    // Direct adapter calls can supply a wall time between grid instants.
+    if hi as f64 / rate < time_s {
+        hi = u64::MAX;
     }
-    Ok(first_visible as u64)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid as f64 / rate < time_s {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 fn read_raw_bit(

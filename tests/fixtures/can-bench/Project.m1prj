@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- Synthetic CAN arbitration and queue test. -->
+<MoTeCM1BuildSession>
+ <Project Name="CanBench" TargetHardware="ecu120">
+  <ComponentStream><List>
+   <Component Classname="BuiltIn.GroupCompound" Name="Root.Bench"/>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Received"><Props Type="u32"/></Component>
+   <Component Classname="BuiltIn.Channel" Name="Root.Bench.Arrival"><Props Type="u32"/></Component>
+   <Component Classname="BuiltIn.FuncUser" Filename="Bench.Update.m1scr" Name="Root.Bench.Update"/>
+  </List></ComponentStream>
+ </Project>
+</MoTeCM1BuildSession>

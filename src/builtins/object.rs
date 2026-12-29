@@ -314,6 +314,9 @@ pub(crate) fn set(object: &str, args: &[Value], ctx: &mut EvalCtx) -> Result<Val
 
     ctx.env.set(value_path.clone(), value.clone());
     if let Some(trace) = ctx.trace.as_deref_mut() {
+        if let Some(debug) = trace.debug.as_deref_mut() {
+            debug.object_write(&value_path, &value);
+        }
         trace.record_channel(value_path, value);
     }
     Ok(Value::Bool(true))

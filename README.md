@@ -35,8 +35,9 @@ do not compare computed channel values with captured M1 results.
 | `Calculate.*`, `Limit.*`, `Convert.*`, `UnixTime.*`, enum conversions, core value-object methods, and table methods | **Assumed** | Implemented methods have hand-derived or independent-reference tests. `UnixTime` uses deterministic Gregorian/POSIX arithmetic and evaluator-local timezone state; it never reads the host clock or timezone. `AsString`, `Validate`, `Constrain`, `GetUnscheduled`, and `Set` resolve against eligible receiver classes; channel `Set` applies its project validation range before writing. `--coverage` remains authoritative for the methods a project uses. |
 | `MPSE.*`, `TC.*`, and `Switch.*` | **Unsupported internally / Adapter-backed** | The pinned help captures define seven signatures but omit the formulas and Switch-bank state contract. Calls validate their captured M1 families and ranges, then require a handling `HardwareAdapter`. There is no scenario or generic-zero fallback. See [the method-by-method contract](docs/mpse-tc-switch.md). |
 | Filters, integrals, derivatives, implemented debounce and delay methods, change detection, timers, and `static local` state | **Assumed / Unsupported** | Implemented update laws and startup behavior are explicit assumptions with hand-derived tests, not M1 value comparisons. `Debounce.Fast`, `Debounce.Verify`, and `Delay.Signal15` through `Delay.Signal1023` stay unsupported because the pinned catalogue does not define their distinct transition and buffer behavior. Calls to those methods validate the captured signature, then fail with the missing evidence named. See [the discrete stateful evidence boundary](docs/discrete-stateful.md). Timer countdowns use absolute evaluator time: `Remaining` is a read-only observation, while `Start`, `Stop`, and `Reset` are the only state transitions. |
-| Virtual `Serial.*` RS232 byte buffers | **Assumed** | A fresh adapter per run provides stable nonzero handles, timed scenario RX, independent handle cursors, endian-aware numeric access, TX capture, and real port status. LIN stays unsupported. The exact evaluator contracts and evidence boundaries are in [`docs/virtual-serial.md`](docs/virtual-serial.md). |
-| Virtual `CanComms.*`, `J1939.*`, and `.m1dbc` objects | **Assumed** | A fresh classic-CAN adapter per run provides stable nonzero handles, timed scenario frames, independent receive cursors, strict M1 raw bit addressing, J1939 PGN/address handling, DBC signal decoding, and TX capture. The loader preserves exact DBC source identity and builds layout and bus bindings from one owned source/script/project snapshot. See [`docs/virtual-can.md`](docs/virtual-can.md). |
+| Virtual `Serial.*` RS232 byte buffers | **Assumed** | A fresh adapter per run provides stable nonzero handles, timed scenario RX, independent handle cursors, endian-aware numeric access, TX capture, exact request/reply rules and modeled port status. LIN stays unsupported. The exact evaluator contracts and evidence boundaries are in [`docs/virtual-serial.md`](docs/virtual-serial.md). |
+| Virtual `CanComms.*`, `J1939.*`, and `.m1dbc` objects | **Assumed** | A fresh classic-CAN adapter per run provides stable nonzero handles, timed scenario frames, independent receive cursors, buffered searches, optional arbitration, strict M1 raw bit addressing, J1939 PGN/address handling, DBC signal decoding, and TX capture. The loader preserves exact DBC source identity and builds layout and bus bindings from one owned source/script/project snapshot. See [`docs/virtual-can.md`](docs/virtual-can.md). |
+| [Synthetic sensor and actuator models](docs/simulation.md) | **Assumed** | A prior-tick command drives first-order feedback. Seeded noise, drift and bias affect measurements. These are configurable test models with no vehicle-specific calibration. |
 | `System.*`, `Logging.*`, and other hardware-backed calls | **Assumed / Stubbed** | Each call crosses a typed adapter boundary with its resolved receiver, source call site, arguments, and evaluator time. Exact-site scenario values take precedence over wildcard values and an attached adapter. `System.ElapsedTime` reports the interval since that call site last ran. Its first tick-zero call returns zero, while a site first reached later uses its function step. Tick calls use the deterministic base timeline. `System.FlashSize` and `System.FlashFree` require scenario or adapter data; they never become a dangerous zero. Remaining unhandled calls use documented typed stubs or fail loud. |
 | Scenario parsing, tick grids, trace output, and `--coverage` | **Assumed** | These are deterministic m1-eval contracts tested with synthetic data. A `Supported` coverage entry means implemented, not M1-verified. |
 | Typed conformance fixture parser and runner | **Assumed** | Synthetic fixtures cover typed values, project hashes, initial-state reset, tolerances, and mismatch reporting. No genuine M1 Sim capture is committed yet, so this runner does not make another area Verified by itself. |
@@ -190,6 +191,22 @@ The multi-rate model:
   fallback described in Quickstart. Arithmetic errors are not inputs: integer
   division/modulo by zero always fails loud, opt-in or not.
 
+### `--capabilities`
+
+Run `m1-eval --capabilities` on its own to check the installed binary before
+submitting a scenario. It prints one JSON object to stdout without reading a
+project, calibration or scenario. The first schema has `version: 1`, a
+`package_version` string and a `features` array. This build advertises
+`strict_inputs`, `aligned_trace`, `simulation.buses`, `simulation.sensors`,
+`simulation.actuators`, `simulation.serial_devices`, `can_buffers`,
+`execution_coverage` and `debug_trace`.
+
+Older binaries can silently ignore a `[simulation]` section. Clients should
+check for `--capabilities` in `--help`, verify the schema version and require
+each requested feature by name. Treat missing or malformed reports as
+unknown support and skip runs that depend on those features. Ignore extra
+fields and feature names. Use `--coverage` separately to check a project.
+
 ### `--coverage`
 
 Before running, `m1-eval --coverage` reports, per project, which builtins and
@@ -265,6 +282,11 @@ J1939, and DBC bit conventions, lifecycle, route ownership, and release
 dependency. Counterfactual replay starts with empty CAN scenario input and
 fresh CAN state.
 
+Use [a synthetic control loop](docs/simulation.md) to drive a feedback channel
+from a script command, perturb its measurement or emulate a serial device.
+A [CAN bench](docs/virtual-can.md#arbitration-and-wire-time) demonstrates
+buffer pressure and contention across simultaneous frame requests.
+
 Whole-project mode is strict about ordinary missing channels unless
 `allow_default_inputs = true` or `--allow-default-inputs` is set. The CLI then
 prints every substituted ordinary channel, value, and first-reading script to
@@ -273,8 +295,8 @@ trace also marks those channels externally driven. Tier-3 stubs,
 absent-calibration parameter defaults, and the opt-in table fallback are marked
 externally driven, but they are not part of that `allow_default_inputs` stderr
 summary. With that opt-in, `.Lookup()` and `.Get()` return the externally-driven
-float value `0.0` and add the table path to `Trace::external`; the fallback is
-not added to `Trace::defaulted`. Without the opt-in, missing table calibration
+float value `0.0` and add the table path to `Trace::external` and
+`Trace::defaulted`. Without the opt-in, missing table calibration
 remains a fail-loud `MissingCalibration` error.
 
 ```sh
@@ -311,6 +333,10 @@ m1-eval \
 ```
 
 `--project` defaults to the nearest `Project.m1prj` upward (or `$M1_PROJECT`).
+Use `--strict-inputs` in CI to check input names before executing a script.
+`--trace-format aligned` preserves missing ticks and labels every sample's
+source. Use [`--debug-trace`](docs/debug-trace.md) to inspect the calculations,
+branches and stored state behind a value. Keep these traces private.
 See [`docs/cli.md`](docs/cli.md) for the full flag list, scenario format, and
 exit-code contract. [`docs/conformance.md`](docs/conformance.md) defines the
 golden-vector schema and the M1 Sim capture procedure.

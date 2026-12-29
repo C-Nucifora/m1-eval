@@ -1,0 +1,2 @@
+// Capture the same initial measurement that the periodic script sees.
+Initial Position = Position;

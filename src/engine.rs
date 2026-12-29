@@ -21,17 +21,16 @@
 //! # Ok::<(), m1_eval::EvalError>(())
 //! ```
 
+use crate::RunOptions;
 use crate::counterfactual::Override;
 use crate::coverage::CoverageReport;
 use crate::diff::{Counterfactual, Diff};
 use crate::error::EvalError;
 use crate::execution_coverage::{ExecutionCoverage, Tracker};
 use crate::hardware::HardwareAdapter;
-use crate::loader::{Loaded, load};
+use crate::loader::{Loaded, load_inner};
 use crate::log::Log;
-use crate::runner::{
-    self, CounterfactualCfg, run as run_scenario, run_with_adapter as run_scenario_with_adapter,
-};
+use crate::runner::{self, CounterfactualCfg};
 use crate::scenario::Scenario;
 use crate::trace::Trace;
 use std::path::Path;
@@ -47,6 +46,7 @@ use std::path::Path;
 /// counterfactual run as ground truth.
 pub struct Engine {
     loaded: Loaded,
+    options: RunOptions,
     /// The counterfactual ground-truth log, once attached via [`Engine::load_log`].
     /// `None` until a log is loaded; a subsequent counterfactual run uses it as the
     /// baseline every logged channel is held at.
@@ -64,12 +64,28 @@ impl Engine {
     /// a project that will not load or a calibration that will not parse. The
     /// counterfactual log starts unset (`log: None`).
     pub fn load(project: &Path, cfg: Option<&Path>) -> Result<Engine, EvalError> {
-        let loaded = load(project, cfg)?;
-        Ok(Engine {
+        Ok(Self::from_loaded(load_inner(project, cfg, false)?))
+    }
+
+    /// Load the project without following linked scripts or source directories.
+    /// Use this entry point for CI before enabling strict scenario bindings.
+    pub fn load_strict(project: &Path, cfg: Option<&Path>) -> Result<Engine, EvalError> {
+        Ok(Self::from_loaded(load_inner(project, cfg, true)?))
+    }
+
+    fn from_loaded(loaded: Loaded) -> Engine {
+        Engine {
             loaded,
+            options: RunOptions::default(),
             log: None,
             overrides: Vec::new(),
-        })
+        }
+    }
+
+    /// Set caller-controlled options for subsequent runs. Each run still
+    /// starts with fresh hardware, input history and operator state.
+    pub fn set_run_options(&mut self, options: RunOptions) {
+        self.options = options;
     }
 
     /// Attach a recorded run as the counterfactual ground-truth baseline.
@@ -207,6 +223,7 @@ impl Engine {
             &cfg,
             hardware,
             coverage,
+            &self.options,
         )?;
         Ok((trace, log))
     }
@@ -263,7 +280,7 @@ impl Engine {
     /// or the whole-project multi-rate scheduler per the scenario's mode.
     /// Deterministic.
     pub fn run(&self, scenario: &Scenario) -> Result<Trace, EvalError> {
-        run_scenario(&self.loaded, scenario)
+        runner::run_inner(&self.loaded, scenario, None, None, &self.options)
     }
 
     /// Run a scenario once and count its script invocations and decision outcomes.
@@ -273,7 +290,7 @@ impl Engine {
         scenario: &Scenario,
     ) -> Result<(Trace, ExecutionCoverage), EvalError> {
         Tracker::collect(&self.loaded.scripts, |tracker| {
-            runner::run_inner(&self.loaded, scenario, None, Some(tracker))
+            runner::run_inner(&self.loaded, scenario, None, Some(tracker), &self.options)
         })
     }
 
@@ -286,7 +303,7 @@ impl Engine {
         scenario: &Scenario,
         hardware: &mut dyn HardwareAdapter,
     ) -> Result<Trace, EvalError> {
-        run_scenario_with_adapter(&self.loaded, scenario, hardware)
+        runner::run_inner(&self.loaded, scenario, Some(hardware), None, &self.options)
     }
 
     /// Report which builtins/constructs every loaded script uses and whether the

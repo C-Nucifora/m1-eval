@@ -191,7 +191,8 @@ pub(crate) fn eval_with_runtime(
     ctx: &mut EvalCtx,
     runtime: &mut EvalRuntime<'_>,
 ) -> Result<Value, EvalError> {
-    match node.kind() {
+    crate::debug::begin(node, ctx, runtime);
+    let result = match node.kind() {
         Kind::Number => eval_number(node),
         Kind::Boolean | Kind::True | Kind::False => eval_boolean(node),
         Kind::String => Ok(Value::Str(strip_quotes(node.text()).to_string())),
@@ -206,7 +207,9 @@ pub(crate) fn eval_with_runtime(
             kind: format!("{other:?}"),
             at: node.byte_range().start,
         }),
-    }
+    };
+    crate::debug::finish(ctx, &result);
+    result
 }
 
 /// Parse a `Number` literal into the right numeric [`Value`] variant, using the
@@ -352,10 +355,24 @@ fn eval_path(path: &str, node: &Node, ctx: &mut EvalCtx) -> Result<Value, EvalEr
         && !path.contains('.')
         && let Some(v) = ctx.env.get_static(fn_symbol, path)
     {
+        if let Some(debug) = ctx
+            .trace
+            .as_deref_mut()
+            .and_then(|trace| trace.debug.as_deref_mut())
+        {
+            debug.read(crate::debug::Slot::Static(fn_symbol, path));
+        }
         return Ok(v.clone());
     }
 
     let target = classify(path, ctx.group, ctx.fn_symbol, ctx.project, &ctx.env.locals);
+    if let Some(debug) = crate::debug::get(ctx) {
+        match &target {
+            Target::Local(name) => debug.read(crate::debug::Slot::Local(name)),
+            Target::Symbol(path) => debug.read(crate::debug::Slot::Channel(path)),
+            _ => {}
+        }
+    }
     match target {
         Target::Local(name) => ctx
             .env
@@ -500,6 +517,7 @@ fn read_symbol_inner(
                 ctx.project,
             );
             if let Some(trace) = ctx.trace.as_deref_mut() {
+                trace.input_diagnostics.defaulted.insert(canon.to_owned());
                 trace.mark_external(canon);
             }
             Ok(default)
@@ -548,6 +566,7 @@ fn read_symbol_inner(
                 ctx.project,
             );
             if let Some(trace) = ctx.trace.as_deref_mut() {
+                trace.input_diagnostics.defaulted.insert(canon.to_owned());
                 trace.mark_external(canon);
             }
             Ok(default)
@@ -743,7 +762,7 @@ fn project_constant_value(symbol: &Symbol, project: &Project) -> Result<Option<V
     Ok(Some(value))
 }
 
-fn has_determinate_default(symbol: &Symbol) -> bool {
+pub(crate) fn has_determinate_default(symbol: &Symbol) -> bool {
     symbol.value_type.is_known()
         || symbol.declared_type.as_deref().is_some_and(|declared| {
             is_fixed_point_type(declared) || declared.eq_ignore_ascii_case("string")
@@ -1047,32 +1066,24 @@ fn eval_binary(
 
     // Short-circuit logical operators: evaluate the right operand only when the
     // left does not already decide the result. Operands must be boolean.
-    match kind {
-        Kind::And | Kind::AmpAmp => {
-            let l = eval_with_runtime(&left, ctx, runtime)?.as_bool()?;
-            if let Some(coverage) = &mut runtime.coverage {
-                coverage.record(ctx, node, l, &runtime.expansions)?;
-            }
-            if !l {
-                return Ok(Value::Bool(false));
-            }
-            return Ok(Value::Bool(
-                eval_with_runtime(&right, ctx, runtime)?.as_bool()?,
-            ));
+    if matches!(kind, Kind::And | Kind::AmpAmp | Kind::Or | Kind::PipePipe) {
+        let l = eval_with_runtime(&left, ctx, runtime)?.as_bool()?;
+        if let Some(coverage) = &mut runtime.coverage {
+            coverage.record(ctx, node, l, &runtime.expansions)?;
         }
-        Kind::Or | Kind::PipePipe => {
-            let l = eval_with_runtime(&left, ctx, runtime)?.as_bool()?;
-            if let Some(coverage) = &mut runtime.coverage {
-                coverage.record(ctx, node, l, &runtime.expansions)?;
-            }
-            if l {
-                return Ok(Value::Bool(true));
-            }
-            return Ok(Value::Bool(
-                eval_with_runtime(&right, ctx, runtime)?.as_bool()?,
-            ));
+        let and = matches!(kind, Kind::And | Kind::AmpAmp);
+        crate::debug::expression_decision(&left, ctx, runtime, if and { "and" } else { "or" }, l);
+        let result = if and == l {
+            eval_with_runtime(&right, ctx, runtime)
+                .and_then(|v| v.as_bool())
+                .map(Value::Bool)
+        } else {
+            Ok(Value::Bool(l))
+        };
+        if let Some(debug) = crate::debug::get(ctx) {
+            debug.leave_decision();
         }
-        _ => {}
+        return result;
     }
 
     let l = eval_with_runtime(&left, ctx, runtime)?;
@@ -1364,11 +1375,12 @@ fn eval_ternary(
     if let Some(coverage) = &mut runtime.coverage {
         coverage.record(ctx, node, take_consequence, &runtime.expansions)?;
     }
-    if take_consequence {
-        eval_with_runtime(&conseq, ctx, runtime)
-    } else {
-        eval_with_runtime(&alt, ctx, runtime)
+    crate::debug::expression_decision(&cond, ctx, runtime, "ternary", take_consequence);
+    let result = eval_with_runtime(if take_consequence { &conseq } else { &alt }, ctx, runtime);
+    if let Some(debug) = crate::debug::get(ctx) {
+        debug.leave_decision();
     }
+    result
 }
 
 /// Evaluate a call expression `Object.Method(args)`. The callee must be a member
@@ -1442,6 +1454,11 @@ fn eval_call(
 
     // Record the call's value at its call site for the value overlay.
     if let Some(trace) = ctx.trace.as_deref_mut() {
+        if let Some(debug) = trace.debug.as_deref_mut()
+            && let Some(state) = ctx.state.get(&site)
+        {
+            debug.operator(&site, state);
+        }
         // Map only the debugger location. Stateful operators keep their runtime key.
         let offset = runtime.expansions.original_offset(ctx.depth, site.offset());
         trace.record_expr((site.script().to_string(), offset), result.clone());

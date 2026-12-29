@@ -420,7 +420,7 @@ fn project_hash_mismatch_fails_before_evaluation() {
 }
 
 #[test]
-fn duplicate_script_basenames_are_rejected_as_nondeterministic() {
+fn duplicate_script_basenames_need_a_unique_binding_and_both_hashes() {
     let temp = tempfile::tempdir().expect("temp fixture directory");
     let root = copy_mini_bundle(&temp);
     std::fs::create_dir_all(root.join("Duplicate")).expect("create duplicate script directory");
@@ -449,13 +449,31 @@ sha256 = "687fb0e0ac83f5a0c689a9769d82fbf97de4f3250216ea2e5947a4c18b936f09""#;
             1,
         );
     let path = temp.path().join("fixture.toml");
-    std::fs::write(&path, body).expect("write duplicate fixture");
+    std::fs::write(&path, &body).expect("write duplicate fixture");
 
     let error = run_conformance_fixture(&path).expect_err("duplicate basenames must fail");
     let ConformanceError::InvalidFixture { detail, .. } = error else {
         panic!("expected invalid fixture, got {error}");
     };
     assert!(detail.contains("duplicate script basename"));
+
+    let descriptor = root.join("Project.m1prj");
+    let original = std::fs::read_to_string(&descriptor).unwrap();
+    let qualified = original.replace("Demo.Update.m1scr", "Scripts/Demo.Update.m1scr");
+    std::fs::write(&descriptor, &qualified).unwrap();
+    std::fs::write(
+        &path,
+        body.replace(&sha256_hex(&original), &sha256_hex(&qualified)),
+    )
+    .unwrap();
+    run_conformance_fixture(&path).expect("the declaration selects the source deterministically");
+
+    let backup = root.join("Duplicate/Demo.Update.m1scr");
+    std::fs::write(&backup, "Output = 42.0;").unwrap();
+    assert!(matches!(
+        run_conformance_fixture(&path),
+        Err(ConformanceError::HashMismatch { path, .. }) if path.ends_with("Duplicate/Demo.Update.m1scr")
+    ));
 }
 
 #[test]
@@ -547,4 +565,84 @@ fn nested_projects_and_git_metadata_do_not_change_the_parent_run_or_manifest() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("duplicate script basename"));
+}
+
+#[test]
+fn hardware_fixture_vectors_are_synthetic_and_cannot_satisfy_the_capture_gate() {
+    let paths = [
+        fixture("synthetic-can-bench.toml"),
+        fixture("synthetic-controls-bench.toml"),
+    ];
+    let reports = run_conformance_suite(&paths, ConformanceOptions::default()).unwrap();
+    for report in reports {
+        assert_eq!(report.provenance, ProvenanceKind::Synthetic);
+        assert_eq!(report.steps_checked, 4);
+        assert_eq!(report.assertions_checked, 8);
+    }
+    let err = run_conformance_suite(
+        &paths,
+        ConformanceOptions {
+            require_m1_sim_capture: true,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConformanceError::MissingM1SimCapture));
+}
+
+fn edited_hardware(name: &str, change: impl FnOnce(String) -> String) -> ConformanceError {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.toml");
+    let template = std::fs::read_to_string(fixture(&format!("synthetic-{name}.toml"))).unwrap();
+    let body = template.replace(
+        &format!("root = \"../{name}\""),
+        &format!("root = {:?}", project_fixture(name).to_string_lossy()),
+    );
+    std::fs::write(&path, change(body)).unwrap();
+    run_conformance_fixture(&path).unwrap_err()
+}
+
+#[test]
+fn hardware_fixtures_require_explicit_routes_and_computed_outputs() {
+    for (name, section, source) in [
+        ("can-bench", "[[can.rx]]", "CanComms.RxMessage"),
+        (
+            "controls-bench",
+            "[[simulation.serial_devices]]",
+            "Serial.Receive",
+        ),
+    ] {
+        let err = edited_hardware(name, |body| {
+            let head = body.split_once(section).unwrap().0;
+            let tail = body.split_once("[[steps]]").unwrap().1;
+            format!("{head}\n[[steps]]{tail}")
+        });
+        assert!(
+            err.to_string().contains("undeclared external source"),
+            "{err}"
+        );
+        assert!(err.to_string().contains(source), "{err}");
+    }
+    let err = edited_hardware("controls-bench", |body| {
+        body.replace("Root.Bench.Observed", "Root.Bench.Position")
+    });
+    assert!(err.to_string().contains("externally supplied"), "{err}");
+    let err = edited_hardware("controls-bench", |body| {
+        body.replace("Root.Bench.Position", "Position")
+    });
+    assert!(
+        err.to_string().contains("canonical project channel"),
+        "{err}"
+    );
+}
+
+#[test]
+fn altering_hardware_timing_or_bytes_breaks_the_expected_values() {
+    let err = edited_hardware("can-bench", |body| body.replace("id = 0x123", "id = 0x124"));
+    assert!(matches!(err, ConformanceError::Mismatch(_)), "{err}");
+    let err = edited_hardware("controls-bench", |body| {
+        body.replace("delay_s = 0.01", "delay_s = 0.021")
+    });
+    assert!(matches!(err, ConformanceError::Mismatch(_)), "{err}");
+    let err = edited_hardware("can-bench", |body| body.replace("id = 0x123", "id = 0x800"));
+    assert!(err.to_string().contains("CAN"), "{err}");
 }

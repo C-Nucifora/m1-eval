@@ -2,8 +2,8 @@
 
 Virtual CAN is a deterministic, run-owned classic-CAN model for supported
 `CanComms.*`, `J1939.*`, and loaded M1 DBC objects. It does not open a host CAN
-device, model arbitration, reproduce ECU electrical timing, or send live
-traffic.
+device, reproduce ECU electrical timing or send live traffic. Arbitration
+and wire delay are optional per bus.
 
 ## Scenario input
 
@@ -29,7 +29,57 @@ when `RxMessage(handle)` runs. A DBC RX message instead consumes through
 `Message.Receive()` and exposes that message's current frame to all child signal
 getters. Scenario arrival time is converted to the first observable base tick;
 an off-grid arrival rounds up. `GetTicks` reports that arrival tick, not the later
-polling tick.
+polling tick. The comparison uses the same `tick / base_rate_hz` clock
+as dispatch. At 100 Hz a frame at 0.3 seconds is visible on tick 30, while
+one at 0.30000000000000004 seconds first appears on tick 31.
+
+## Arbitration and wire time
+
+By default a script observes traffic at the declared arrival time. Enable
+contention for one bus with a scenario table. Other buses keep their original
+timing. A script's `CanComms.Init` bit rate must match the configured rate.
+
+```toml
+[[simulation.buses]]
+bus = 0
+bitrate_bps = 500000
+```
+
+Run this self-contained example from the repository root.
+
+```sh
+m1-eval --project tests/fixtures/can-bench/Project.m1prj \
+    --scenario tests/fixtures/can-bench/scenario.toml \
+    --strict-inputs --trace-format aligned
+```
+
+The script requests ID 0x080 while the scenario requests 0x2F0 and 0x123.
+Each frame carries eight bytes. At 500 kbit/s they finish in priority order
+at 270, 540 and 810 microseconds. The 1 kHz receiver sees two frames on the
+next tick and consumes one per tick.
+
+The model arbitrates pending frames at each bus idle instant. The lowest
+11-bit prefix wins. A standard data frame wins a tie against an extended
+frame. Remaining extended identifier bits decide between extended frames.
+Equal identifiers keep request order, with scenario requests first at the
+same instant. A new arrival cannot interrupt a frame in progress. Traffic
+requested by different scripts at the same tick competes together.
+
+For a conservative timing estimate, the model counts 34 standard or 54
+extended bits plus eight per byte in the stuffed region. For `n` bits it
+adds `floor((n - 1) / 4)` stuffing bits and 13 further bits for delimiters,
+ACK, EOF and intermission. This represents worst-case occupancy, including
+the gap before another transmission. It does not compute actual stuffing,
+collisions of identical IDs with different data, retransmission, error
+frames, physical timing or CAN FD.
+
+In aligned JSON the `can` array continues to report script requests and
+consumption. `can_wire` lists scheduled frames in wire order with
+`requested_s`, `start_s`, `end_s`, `queued_s`, `bits` and `completed`,
+alongside direction, bus, identifier, format and bytes. Pending requests
+have projected times with `completed = false`. Only a frame delivered before
+the end of the run can enter a receive queue. A transmission does not loop
+back into a receiver unless the scenario supplies a separate RX frame.
 
 ## Lifecycle and state ownership
 
@@ -53,8 +103,9 @@ override expression still produce ordered trace events.
 
 The virtual route implements:
 
-- bus and handles: `Init`, `RxOpenStandard`, `RxOpenExtended`, `RxMessage`,
-  `TxOpen`, and `TxInitialise`;
+- `Init`, `RxOpenStandard`, `RxOpenExtended`, `RxMessage`,
+  `RxOpenStandardBuffered`, `RxOpenExtendedBuffered`, `RxFindMessage`,
+  `TxOpen` and `TxInitialise`;
 - frame operations: `TxStandard`, `TxExtended`, `GetID`, `GetLength`,
   `GetTicks`, and `XOR8`;
 - fields: `GetBit`/`SetBit`, `GetInteger`/`SetInteger`,
@@ -79,6 +130,47 @@ or UnsignedInteger widening. They do not implicitly convert FixedPoint7dps.
 Known CanComms methods outside this list remain available to a scenario value or
 external adapter first. If neither owns the call, they fail loud rather than
 using the old generic zero stub.
+
+## Buffered reception
+
+The buffered constructors have the 32 entries specified by the CanComms
+catalogue. Each handle has its own queue. The following script selects
+the first available frame with ID `0x123` and first wire byte 42.
+
+```text
+CanComms.Init(0, 500);
+local h = CanComms.RxOpenStandardBuffered(0, true);
+if (CanComms.RxFindMessage(h, 0x123, 0, 8, 42u))
+{
+    Output = CanComms.GetID(h);
+}
+```
+
+The two-argument standard form takes `(bus, bigendian)` and accepts every
+standard identifier. Both standard and extended receivers also accept
+`(bus, match, mask, bigendian)`. Mask bits set to one are ignored.
+To exercise the shorter standard overload when a checker only knows the
+four-argument signature, use the equivalent `(bus, 0u, 0x7FF, bigendian)`.
+
+The simulator starts collecting frames when the handle opens, including
+arrivals at that instant. `RxMessage(h)` takes the oldest pending frame.
+`RxFindMessage(h, id, bitoff, bitlen, value)` takes the oldest match and
+leaves the other frames in order. An ID of zero disables ID matching.
+A length of zero disables field matching. Otherwise the field uses the same
+bit numbering as `GetUnsignedInteger`. Frames too short for the field are
+skipped. A failed search leaves the previous current frame intact.
+
+When full, the simulator drops the oldest pending frame to make room for
+the new one. The eviction and search policies are simulation assumptions
+that have not been checked against an ECU. The existing unbuffered receive
+methods retain independent cursors.
+
+Use `--trace-format aligned` to inspect `can_buffers`. Each opened handle
+reports its `bus`, `handle`, `capacity`, `peak_depth`, final `depth`,
+`received`, `consumed`, `dropped` and `first_overflow_s` (null if none).
+Peak depth includes arrivals before the first read. Traffic before the end
+of the run counts even when the script never polls again. For every handle,
+`received = consumed + dropped + depth`.
 
 ## J1939 over virtual CAN
 

@@ -129,6 +129,38 @@ impl InputKind {
 }
 
 impl InputSeries {
+    /// Parse an editor or CLI replacement without writing the scenario.
+    /// A JSON scalar/typed number is constant. An object with a single
+    /// `series` field follows the scenario keyframe rules.
+    pub fn from_assignment(text: &str) -> Result<Self, EvalError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keyframes {
+            series: Vec<(f64, RawValue)>,
+        }
+        let invalid = || EvalError::TypeError {
+            detail: "expected PATH=JSON_VALUE or PATH={\"series\":[[time,value],...]}".into(),
+        };
+        let (channel, body) = text.split_once('=').ok_or_else(invalid)?;
+        let channel = channel.trim();
+        if channel.is_empty() {
+            return Err(invalid());
+        }
+        let kind = match serde_json::from_str::<Keyframes>(body) {
+            Ok(points) => raw_kind("set_input", channel, None, Some(points.series))?,
+            Err(_) => raw_kind(
+                "set_input",
+                channel,
+                Some(serde_json::from_str(body).map_err(|_| invalid())?),
+                None,
+            )?,
+        };
+        Ok(Self {
+            channel: channel.into(),
+            kind,
+        })
+    }
+
     /// Sample this input at tick time `t` (seconds) — see [`InputKind::sample`].
     pub fn sample(&self, t: f64) -> Value {
         self.kind.sample(t)
@@ -260,24 +292,96 @@ pub struct CanRx {
     pub bytes: Vec<u8>,
 }
 
-impl Scenario {
-    /// Parse a scenario from a TOML document.
-    pub fn from_toml_str(s: &str) -> Result<Scenario, EvalError> {
+/// A complete scenario file, including optional virtual hardware. The
+/// separate document keeps existing programmatic Scenario literals compatible.
+#[derive(Debug, Clone)]
+pub struct ScenarioFile {
+    pub scenario: Scenario,
+    pub simulation: crate::Simulation,
+}
+
+impl ScenarioFile {
+    /// Parse TOML and reject unrecognised fields, including misspelled tables.
+    pub fn from_toml_strict(s: &str) -> Result<Self, EvalError> {
+        let de = toml::de::Deserializer::parse(s).map_err(Self::invalid_document)?;
+        Self::from_strict(de)
+    }
+
+    /// Parse JSON and reject unrecognised fields, including misspelled objects.
+    pub fn from_json_strict(s: &str) -> Result<Self, EvalError> {
+        let mut de = serde_json::Deserializer::from_str(s);
+        let file = Self::from_strict(&mut de)?;
+        de.end().map_err(Self::invalid_document)?;
+        Ok(file)
+    }
+
+    fn invalid_document(reason: impl std::fmt::Display) -> EvalError {
+        EvalError::UnsupportedConstruct {
+            kind: format!("scenario parse error: {reason}"),
+            at: 0,
+        }
+    }
+
+    fn from_strict<'de>(de: impl serde::Deserializer<'de>) -> Result<Self, EvalError> {
+        let mut unknown = None;
+        let raw = serde_ignored::deserialize(de, |path| {
+            unknown.get_or_insert_with(|| path.to_string());
+        })
+        .map_err(Self::invalid_document)?;
+        if let Some(path) = unknown {
+            return Err(Self::invalid_document(format!("unknown field {path:?}")));
+        }
+        Self::from_raw(raw)
+    }
+
+    /// Parse a complete TOML scenario and retain virtual hardware settings.
+    pub fn from_toml_str(s: &str) -> Result<Self, EvalError> {
         let raw: RawScenario = toml::from_str(s).map_err(|e| EvalError::UnsupportedConstruct {
             kind: format!("scenario TOML parse error: {e}"),
             at: 0,
         })?;
-        raw.into_scenario()
+        Self::from_raw(raw)
     }
 
-    /// Parse a scenario from a JSON document (the same shape as the TOML).
-    pub fn from_json_str(s: &str) -> Result<Scenario, EvalError> {
+    /// Parse a complete JSON scenario and retain virtual hardware settings.
+    pub fn from_json_str(s: &str) -> Result<Self, EvalError> {
         let raw: RawScenario =
             serde_json::from_str(s).map_err(|e| EvalError::UnsupportedConstruct {
                 kind: format!("scenario JSON parse error: {e}"),
                 at: 0,
             })?;
-        raw.into_scenario()
+        Self::from_raw(raw)
+    }
+
+    fn from_raw(mut raw: RawScenario) -> Result<Self, EvalError> {
+        let simulation = std::mem::take(&mut raw.simulation);
+        Ok(Self {
+            simulation,
+            scenario: raw.into_scenario()?,
+        })
+    }
+
+    fn plain(self) -> Result<Scenario, EvalError> {
+        if self.simulation != crate::Simulation::default() {
+            return Err(EvalError::TypeError {
+                detail:
+                    "use ScenarioFile and RunOptions.simulation to retain virtual hardware settings"
+                        .into(),
+            });
+        }
+        Ok(self.scenario)
+    }
+}
+
+impl Scenario {
+    /// Parse a plain TOML scenario. Use [`ScenarioFile`] for virtual hardware.
+    pub fn from_toml_str(s: &str) -> Result<Scenario, EvalError> {
+        ScenarioFile::from_toml_str(s)?.plain()
+    }
+
+    /// Parse a plain JSON scenario. Use [`ScenarioFile`] for virtual hardware.
+    pub fn from_json_str(s: &str) -> Result<Scenario, EvalError> {
+        ScenarioFile::from_json_str(s)?.plain()
     }
 
     /// Fill `Series` inputs from a CSV time-series sidecar. The CSV's first column
@@ -530,6 +634,8 @@ pub(crate) fn split_csv_row(line: &str) -> Vec<String> {
 /// and parse-time looseness (e.g. a `mode` string, an untyped `const`).
 #[derive(Debug, Deserialize)]
 struct RawScenario {
+    #[serde(default)]
+    simulation: crate::Simulation,
     mode: String,
     /// The target: a function name (function mode) or channel (cone mode).
     /// Optional on the wire: `whole-project` mode carries no single target, and
@@ -845,6 +951,24 @@ impl RawScenario {
     }
 }
 
+// Conformance documents use exactly the same validation and timestamp order
+// as scenario documents, including the explicit empty-stream case.
+impl<'de> Deserialize<'de> for CanScenario {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawCan::deserialize(deserializer)?
+            .into_can()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for SerialScenario {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawSerial::deserialize(deserializer)?
+            .into_serial()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl RawCan {
     fn into_can(self) -> Result<CanScenario, EvalError> {
         let mut rx = self
@@ -1035,6 +1159,29 @@ impl RawSerial {
     }
 }
 
+/// Shared validation for parsed documents and direct programmatic replacements.
+pub(crate) fn validate_keyframes<T>(
+    what: &str,
+    name: &str,
+    points: &[(f64, T)],
+) -> Result<(), EvalError> {
+    if points.is_empty() {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("{what} {name:?} has an empty series"),
+            at: 0,
+        });
+    }
+    if points.iter().any(|(time, _)| !time.is_finite())
+        || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
+    {
+        return Err(EvalError::UnsupportedConstruct {
+            kind: format!("{what} {name:?} series times must be finite and strictly increasing"),
+            at: 0,
+        });
+    }
+    Ok(())
+}
+
 /// Validate a raw `const`/`series` pair into an [`InputKind`]: exactly one of
 /// the two must be set, and a series must be non-empty. `what`/`name` label the
 /// entry in the fail-loud message (`input "Root.Demo.Gain"`, `io
@@ -1048,22 +1195,7 @@ fn raw_kind(
     match (constant, series) {
         (Some(c), None) => Ok(InputKind::Const(c.into_value()?)),
         (None, Some(points)) => {
-            if points.is_empty() {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!("{what} {name:?} has an empty series"),
-                    at: 0,
-                });
-            }
-            if points.iter().any(|(time, _)| !time.is_finite())
-                || points.windows(2).any(|pair| pair[1].0 <= pair[0].0)
-            {
-                return Err(EvalError::UnsupportedConstruct {
-                    kind: format!(
-                        "{what} {name:?} series times must be finite and strictly increasing"
-                    ),
-                    at: 0,
-                });
-            }
+            validate_keyframes(what, name, &points)?;
             Ok(InputKind::Series(
                 points
                     .into_iter()

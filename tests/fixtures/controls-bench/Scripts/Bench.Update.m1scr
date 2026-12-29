@@ -1,0 +1,15 @@
+// Synthetic command, feedback and request/reply device.
+Command = Demand;
+Observed = Position;
+Serial.PortInit(0, 115200, 0);
+local h = Serial.GetHandle(true);
+Serial.SetUnsignedInteger(h, 0, 1, 0x31);
+Serial.Transmit(h, 0, 1);
+if (Serial.Receive(h, 0))
+{
+    Device Byte = Serial.GetUnsignedInteger(h, 0, 1);
+}
+else
+{
+    Device Byte = -1;
+}
