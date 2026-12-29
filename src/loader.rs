@@ -2,7 +2,7 @@
 //! Project + calibration loader.
 //!
 //! Mirrors the discovery/loading pattern in `m1-doc/src/loader.rs`: recursively
-//! collect every `*.m1scr` under the project directory as `(logical name, source)`
+//! collect the selected project's `*.m1scr` files as `(logical name, source)`
 //! pairs, build the `m1-typecheck` [`Project`], infer user-function return types
 //! from the script bodies, then read the calibration *values* from the optional
 //! `.m1cfg`.
@@ -93,7 +93,8 @@ pub struct Loaded {
 /// Load a project, its scripts, and (optionally) its calibration values.
 ///
 /// `project_path` points at the `.m1prj`; scripts are discovered by walking that
-/// file's parent directory recursively. `cfg_path`, when given, is loaded twice:
+/// file's parent directory, skipping nested projects and Git metadata.
+/// `cfg_path`, when given, is loaded twice:
 /// once into the `Project` (via `with_config`, for table/parameter *shape* and
 /// types) and once into our [`Calibration`] value reader (for the actual
 /// numbers).
